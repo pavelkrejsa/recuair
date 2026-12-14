@@ -1,8 +1,8 @@
 """Resolve Recuair MAC addresses from Home Assistant DHCP discovery."""
 from __future__ import annotations
 
-import re
 from ipaddress import ip_address
+import re
 
 from homeassistant.components import dhcp
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
@@ -18,17 +18,26 @@ _MAC_PATTERN = re.compile(r"^[0-9a-f]{2}(?::[0-9a-f]{2}){5}$")
 
 
 def _normalize_host(host: str) -> str:
-    """Normalize an IP address for matching discovery sources."""
+    """Normalize an IP address or hostname for matching discovery sources."""
+    stripped = host.strip()
     try:
-        return str(ip_address(host.strip("[]")))
+        return str(ip_address(stripped.strip("[]")))
     except ValueError:
-        return host.casefold().rstrip(".")
+        return stripped.casefold().rstrip(".")
+
+
+def is_mac_address(value: str | None) -> bool:
+    """Return True when value is a formatted MAC address."""
+    return bool(value and _MAC_PATTERN.fullmatch(value.casefold()))
 
 
 async def async_get_mac_for_host(hass: HomeAssistant, host: str) -> str | None:
     """Return the MAC reported by Home Assistant DHCP discovery for a host."""
     normalized_host = _normalize_host(host)
-    for service_info in dhcp.async_discovered_service_info(hass):
+    discovered = getattr(dhcp, "async_discovered_service_info", None)
+    if discovered is None:
+        return None
+    for service_info in discovered(hass):
         if _normalize_host(service_info.ip) != normalized_host:
             continue
         mac_address = format_mac(service_info.macaddress)
@@ -39,9 +48,45 @@ async def async_get_mac_for_host(hass: HomeAssistant, host: str) -> str | None:
 
 def mac_connection(entry: ConfigEntry) -> set[tuple[str, str]]:
     """Return the registered MAC connection when the entry has a MAC ID."""
-    if _MAC_PATTERN.fullmatch(entry.unique_id.casefold()):
+    if is_mac_address(entry.unique_id):
+        assert entry.unique_id is not None
         return {(dr.CONNECTION_NETWORK_MAC, entry.unique_id.casefold())}
     return set()
+
+
+def sensor_unique_id(entry: ConfigEntry, sensor_key: str) -> str:
+    """Return the canonical sensor unique_id for a config entry.
+
+    MAC-identified entries use ``<mac>_<key>``. Entries without a MAC keep the
+    legacy ``{('recuair', unique_id)}_<key>`` format so existing installs on
+    VLANs or without DHCP discovery never duplicate sensors on upgrade.
+    """
+    if is_mac_address(entry.unique_id):
+        assert entry.unique_id is not None
+        return f"{entry.unique_id.casefold()}_{sensor_key}"
+    return f"{ {(DOMAIN, entry.unique_id)} }_{sensor_key}"
+
+
+def _get_device_by_identifier(
+    registry: dr.DeviceRegistry,
+    identifier: tuple[str, str],
+    config_entry_id: str,
+) -> dr.DeviceEntry | None:
+    """Look up a device by identifier across HA Core versions."""
+    if hasattr(registry, "async_get_device_by_identifier"):
+        return registry.async_get_device_by_identifier(identifier, config_entry_id)
+    return registry.async_get_device(identifiers={identifier})
+
+
+def _get_device_by_connection(
+    registry: dr.DeviceRegistry,
+    connection: tuple[str, str],
+    config_entry_id: str,
+) -> dr.DeviceEntry | None:
+    """Look up a device by connection across HA Core versions."""
+    if hasattr(registry, "async_get_device_by_connection"):
+        return registry.async_get_device_by_connection(connection, config_entry_id)
+    return registry.async_get_device(connections={connection})
 
 
 def migrate_sensor_entity_ids(
@@ -52,28 +97,28 @@ def migrate_sensor_entity_ids(
     sensor_entries = er.async_entries_for_config_entry(
         entity_registry, entry.entry_id
     )
+    normalized_mac = mac_address.casefold()
+    mac_prefix = f"{normalized_mac}_"
     entries_by_key: dict[str, list[er.RegistryEntry]] = {}
     for sensor_entry in sensor_entries:
         if sensor_entry.platform != DOMAIN or sensor_entry.domain != "sensor":
             continue
         if "}_" in sensor_entry.unique_id:
             _, sensor_key = sensor_entry.unique_id.rsplit("}_", 1)
-        else:
-            mac_prefix = f"{mac_address.casefold()}_"
-            if not sensor_entry.unique_id.casefold().startswith(mac_prefix):
-                continue
+        elif sensor_entry.unique_id.casefold().startswith(mac_prefix):
             sensor_key = sensor_entry.unique_id[len(mac_prefix) :]
+        else:
+            continue
         if sensor_key:
             entries_by_key.setdefault(sensor_key, []).append(sensor_entry)
 
-    normalized_mac = mac_address.casefold()
     for sensor_key, candidates in entries_by_key.items():
         canonical_unique_id = f"{normalized_mac}_{sensor_key}"
         keeper = next(
             (
                 candidate
                 for candidate in candidates
-                if candidate.unique_id.casefold() == canonical_unique_id
+                if normalized_mac not in candidate.unique_id.casefold()
             ),
             None,
         )
@@ -82,7 +127,7 @@ def migrate_sensor_entity_ids(
                 (
                     candidate
                     for candidate in candidates
-                    if normalized_mac not in candidate.unique_id.casefold()
+                    if candidate.unique_id.casefold() == canonical_unique_id
                 ),
                 candidates[0],
             )
@@ -97,6 +142,31 @@ def migrate_sensor_entity_ids(
             )
 
 
+def async_update_entry_host(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    host: str,
+) -> bool:
+    """Update the stored host for an existing entry when its IP changes."""
+    current_host = entry.options.get(CONF_HOST, entry.data.get(CONF_HOST))
+    if current_host == host:
+        return False
+
+    updated_data = {**entry.data, CONF_HOST: host}
+    updated_options = dict(entry.options)
+    if CONF_HOST in updated_options:
+        updated_options[CONF_HOST] = host
+
+    hass.config_entries.async_update_entry(
+        entry,
+        data=updated_data,
+        options=updated_options,
+    )
+    if entry.state is ConfigEntryState.LOADED:
+        hass.async_create_task(hass.config_entries.async_reload(entry.entry_id))
+    return True
+
+
 def async_update_entry_identity(
     hass: HomeAssistant,
     entry: ConfigEntry,
@@ -104,11 +174,12 @@ def async_update_entry_identity(
     host: str,
 ) -> bool:
     """Move an existing name-based entry and device registry record to its MAC."""
+    normalized_mac = format_mac(mac_address)
     conflicting_entry = next(
         (
             other
             for other in hass.config_entries.async_entries(DOMAIN)
-            if other.entry_id != entry.entry_id and other.unique_id == mac_address
+            if other.entry_id != entry.entry_id and other.unique_id == normalized_mac
         ),
         None,
     )
@@ -117,20 +188,25 @@ def async_update_entry_identity(
 
     previous_unique_id = entry.unique_id
     registry = dr.async_get(hass)
-    previous_identifier = (DOMAIN, previous_unique_id)
-    device = registry.async_get_device_by_identifier(previous_identifier, entry.entry_id)
+    device = None
+    previous_identifier = None
+    if previous_unique_id is not None:
+        previous_identifier = (DOMAIN, previous_unique_id)
+        device = _get_device_by_identifier(
+            registry, previous_identifier, entry.entry_id
+        )
     if device is not None:
-        mac_device = registry.async_get_device_by_connection(
-            (dr.CONNECTION_NETWORK_MAC, mac_address), entry.entry_id
+        mac_device = _get_device_by_connection(
+            registry, (dr.CONNECTION_NETWORK_MAC, normalized_mac), entry.entry_id
         )
         if mac_device is not None and mac_device.id != device.id:
             return False
         new_identifiers = set(device.identifiers)
-        if previous_unique_id != mac_address:
+        if previous_identifier is not None and previous_unique_id != normalized_mac:
             new_identifiers.discard(previous_identifier)
-            new_identifiers.add((DOMAIN, mac_address))
+            new_identifiers.add((DOMAIN, normalized_mac))
         new_connections = set(device.connections)
-        new_connections.add((dr.CONNECTION_NETWORK_MAC, mac_address))
+        new_connections.add((dr.CONNECTION_NETWORK_MAC, normalized_mac))
         if (
             new_identifiers != device.identifiers
             or new_connections != device.connections
@@ -149,7 +225,7 @@ def async_update_entry_identity(
 
     hass.config_entries.async_update_entry(
         entry,
-        unique_id=mac_address,
+        unique_id=normalized_mac,
         data=updated_data,
         options=updated_options,
     )

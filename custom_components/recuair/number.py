@@ -3,16 +3,14 @@ from __future__ import annotations
 
 from homeassistant.components.number import NumberEntity, NumberMode
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .api import RecuairApiError
-from .const import DOMAIN, MODEL
-from .coordinator import RecuairCoordinator
-from .identity import mac_connection
+from .const import DOMAIN
+from .coordinator import RecuairDataUpdateCoordinator
 
 
 async def async_setup_entry(
@@ -21,19 +19,13 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up Recuair number entities from config entry."""
-    coordinator: RecuairCoordinator = hass.data[DOMAIN][entry.entry_id]
-    device_info = DeviceInfo(
-        identifiers={(DOMAIN, entry.unique_id)},
-        connections=mac_connection(entry),
-        name=entry.title,
-        manufacturer="Recuair",
-        model=MODEL,
-        configuration_url=coordinator.api.configuration_url,
-    )
-    async_add_entities([RecuairLightIntensityNumber(coordinator, entry, device_info)])
+    coordinator: RecuairDataUpdateCoordinator = hass.data[DOMAIN][entry.entry_id]
+    async_add_entities([RecuairLightIntensityNumber(coordinator, entry)])
 
 
-class RecuairLightIntensityNumber(CoordinatorEntity, NumberEntity):
+class RecuairLightIntensityNumber(
+    CoordinatorEntity[RecuairDataUpdateCoordinator], NumberEntity
+):
     """Number entity for Recuair light intensity."""
 
     _attr_has_entity_name = True
@@ -45,44 +37,45 @@ class RecuairLightIntensityNumber(CoordinatorEntity, NumberEntity):
 
     def __init__(
         self,
-        coordinator: RecuairCoordinator,
+        coordinator: RecuairDataUpdateCoordinator,
         entry: ConfigEntry,
-        device_info: DeviceInfo,
     ) -> None:
         """Initialize light intensity number."""
         super().__init__(coordinator)
-        self._entry = entry
-        self._attr_device_info = device_info
+        self._attr_device_info = coordinator.device_info
         self._attr_unique_id = f"{entry.entry_id}_light_intensity_control"
-        self._attr_native_value = 0
-        self._update_from_coordinator()
 
-    @callback
-    def _update_from_coordinator(self) -> None:
-        """Apply light intensity from the shared device poll."""
-        data = self.coordinator.data
-        value = (data or {}).get("light_intensity")
+    @property
+    def native_value(self) -> int:
+        """Return current light intensity from shared coordinator data."""
+        value = (self.coordinator.data or {}).get("light_intensity")
         if isinstance(value, int):
-            self._attr_native_value = value
-
-    @callback
-    def _handle_coordinator_update(self) -> None:
-        """Update the number when the shared poll completes."""
-        self._update_from_coordinator()
-        super()._handle_coordinator_update()
+            return value
+        return 0
 
     async def async_set_native_value(self, value: float) -> None:
-        """Set device light intensity.
+        """Set device light intensity while preserving current RGB color.
 
         Recuair expects full RGB payload for light updates.
         """
         intensity = int(value)
+        rgb = (self.coordinator.data or {}).get("light_rgb")
+        if (
+            isinstance(rgb, tuple)
+            and len(rgb) == 3
+            and all(isinstance(channel, int) for channel in rgb)
+        ):
+            red, green, blue = rgb
+        else:
+            red, green, blue = (255, 255, 255)
+
         try:
             await self.coordinator.api.async_set_light(
-                intensity=intensity, red=255, green=255, blue=255
+                intensity=intensity, red=red, green=green, blue=blue
             )
         except RecuairApiError as err:
             raise HomeAssistantError(str(err)) from err
-        self._attr_native_value = intensity
-        self.async_write_ha_state()
-        await self.coordinator.async_request_refresh()
+
+        self.coordinator.async_update_local_state(
+            {"light_intensity": intensity, "light_rgb": (red, green, blue)}
+        )

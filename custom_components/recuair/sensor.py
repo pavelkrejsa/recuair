@@ -8,13 +8,12 @@ from homeassistant.components.sensor import (
 )
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import DOMAIN, MODEL
-from .coordinator import RecuairCoordinator
-from .identity import mac_connection
+from .const import DOMAIN
+from .coordinator import RecuairDataUpdateCoordinator
+from .identity import sensor_unique_id
 
 SENSOR_TYPES: tuple[SensorEntityDescription, ...] = (
     SensorEntityDescription(
@@ -81,39 +80,28 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up the sensor platform."""
-    coordinator: RecuairCoordinator = hass.data[DOMAIN][entry.entry_id]
-
-    device_info = DeviceInfo(
-        identifiers={(DOMAIN, entry.unique_id)},
-        connections=mac_connection(entry),
-        name=entry.title,
-        manufacturer="Recuair",
-        model=MODEL,
-        configuration_url=coordinator.api.configuration_url,
-    )
+    coordinator: RecuairDataUpdateCoordinator = hass.data[DOMAIN][entry.entry_id]
 
     entities = [
-        RecuairSensor(coordinator, entry, description, device_info)
+        RecuairSensor(coordinator, description)
         for description in SENSOR_TYPES
     ]
     async_add_entities(entities)
 
 
-class RecuairSensor(CoordinatorEntity, SensorEntity):
+class RecuairSensor(CoordinatorEntity[RecuairDataUpdateCoordinator], SensorEntity):
     """Representation of a Sensor."""
 
     def __init__(
         self,
-        coordinator: RecuairCoordinator,
-        entry: ConfigEntry,
+        coordinator: RecuairDataUpdateCoordinator,
         description: SensorEntityDescription,
-        device_info: DeviceInfo,
     ) -> None:
         """Initialize the sensor."""
         super().__init__(coordinator)
         self.entity_description = description
-        self._attr_unique_id = f"{entry.unique_id}_{description.key}"
-        self._attr_device_info = device_info
+        self._attr_device_info = coordinator.device_info
+        self._attr_unique_id = sensor_unique_id(coordinator.entry, description.key)
 
     @property
     def native_value(self):

@@ -5,16 +5,14 @@ import re
 
 from homeassistant.components.select import SelectEntity
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .api import RecuairApiError
-from .const import DOMAIN, MODEL, MODE_AUTO, MODE_OPTIONS
-from .coordinator import RecuairCoordinator
-from .identity import mac_connection
+from .const import DOMAIN, MODE_AUTO, MODE_OPTIONS
+from .coordinator import RecuairDataUpdateCoordinator
 
 
 def _normalize_mode(mode: str) -> str | None:
@@ -44,19 +42,11 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up Recuair select entities from config entry."""
-    coordinator: RecuairCoordinator = hass.data[DOMAIN][entry.entry_id]
-    device_info = DeviceInfo(
-        identifiers={(DOMAIN, entry.unique_id)},
-        connections=mac_connection(entry),
-        name=entry.title,
-        manufacturer="Recuair",
-        model=MODEL,
-        configuration_url=coordinator.api.configuration_url,
-    )
-    async_add_entities([RecuairModeSelect(coordinator, entry, device_info)])
+    coordinator: RecuairDataUpdateCoordinator = hass.data[DOMAIN][entry.entry_id]
+    async_add_entities([RecuairModeSelect(coordinator, entry)])
 
 
-class RecuairModeSelect(CoordinatorEntity, SelectEntity):
+class RecuairModeSelect(CoordinatorEntity[RecuairDataUpdateCoordinator], SelectEntity):
     """Select entity for Recuair operating mode."""
 
     _attr_has_entity_name = True
@@ -65,33 +55,23 @@ class RecuairModeSelect(CoordinatorEntity, SelectEntity):
 
     def __init__(
         self,
-        coordinator: RecuairCoordinator,
+        coordinator: RecuairDataUpdateCoordinator,
         entry: ConfigEntry,
-        device_info: DeviceInfo,
     ) -> None:
         """Initialize the mode select entity."""
         super().__init__(coordinator)
-        self._entry = entry
-        self._attr_device_info = device_info
+        self._attr_device_info = coordinator.device_info
         self._attr_unique_id = f"{entry.entry_id}_mode"
-        self._attr_current_option = MODE_AUTO
-        self._update_from_coordinator()
 
-    @callback
-    def _update_from_coordinator(self) -> None:
-        """Apply the reported operating mode from the shared poll."""
-        data = self.coordinator.data
-        mode = (data or {}).get("mode")
+    @property
+    def current_option(self) -> str:
+        """Return the current normalized mode from shared coordinator data."""
+        mode = (self.coordinator.data or {}).get("mode")
         if isinstance(mode, str):
             normalized = _normalize_mode(mode)
             if normalized is not None:
-                self._attr_current_option = normalized
-
-    @callback
-    def _handle_coordinator_update(self) -> None:
-        """Update the mode when the shared poll completes."""
-        self._update_from_coordinator()
-        super()._handle_coordinator_update()
+                return normalized
+        return MODE_AUTO
 
     async def async_select_option(self, option: str) -> None:
         """Select a new device mode."""
@@ -99,6 +79,4 @@ class RecuairModeSelect(CoordinatorEntity, SelectEntity):
             await self.coordinator.api.async_set_mode(option)
         except RecuairApiError as err:
             raise HomeAssistantError(str(err)) from err
-        self._attr_current_option = option
-        self.async_write_ha_state()
-        await self.coordinator.async_request_refresh()
+        self.coordinator.async_update_local_state({"mode": option})

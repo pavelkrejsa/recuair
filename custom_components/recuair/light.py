@@ -9,17 +9,15 @@ from homeassistant.components.light import (
     LightEntity,
 )
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util.color import color_hs_to_RGB
 
 from .api import RecuairApiError
-from .const import DOMAIN, MODEL
-from .coordinator import RecuairCoordinator
-from .identity import mac_connection
+from .const import DOMAIN
+from .coordinator import RecuairDataUpdateCoordinator
 
 
 def _intensity_to_brightness(intensity: int) -> int:
@@ -38,19 +36,11 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up Recuair light entities from config entry."""
-    coordinator: RecuairCoordinator = hass.data[DOMAIN][entry.entry_id]
-    device_info = DeviceInfo(
-        identifiers={(DOMAIN, entry.unique_id)},
-        connections=mac_connection(entry),
-        name=entry.title,
-        manufacturer="Recuair",
-        model=MODEL,
-        configuration_url=coordinator.api.configuration_url,
-    )
-    async_add_entities([RecuairLight(coordinator, entry, device_info)])
+    coordinator: RecuairDataUpdateCoordinator = hass.data[DOMAIN][entry.entry_id]
+    async_add_entities([RecuairLight(coordinator, entry)])
 
 
-class RecuairLight(CoordinatorEntity, LightEntity):
+class RecuairLight(CoordinatorEntity[RecuairDataUpdateCoordinator], LightEntity):
     """Native Home Assistant light entity for Recuair."""
 
     _attr_has_entity_name = True
@@ -60,18 +50,33 @@ class RecuairLight(CoordinatorEntity, LightEntity):
 
     def __init__(
         self,
-        coordinator: RecuairCoordinator,
+        coordinator: RecuairDataUpdateCoordinator,
         entry: ConfigEntry,
-        device_info: DeviceInfo,
     ) -> None:
         """Initialize the light entity."""
         super().__init__(coordinator)
-        self._entry = entry
-        self._attr_device_info = device_info
+        self._attr_device_info = coordinator.device_info
         self._attr_unique_id = f"{entry.entry_id}_light"
-        self._intensity = 0
-        self._rgb = (255, 255, 255)
-        self._update_from_coordinator()
+
+    @property
+    def _intensity(self) -> int:
+        """Return current Recuair intensity (0-5) from coordinator data."""
+        value = (self.coordinator.data or {}).get("light_intensity")
+        if isinstance(value, int):
+            return value
+        return 0
+
+    @property
+    def _rgb(self) -> tuple[int, int, int]:
+        """Return current RGB color from coordinator data."""
+        rgb = (self.coordinator.data or {}).get("light_rgb")
+        if (
+            isinstance(rgb, tuple)
+            and len(rgb) == 3
+            and all(isinstance(value, int) for value in rgb)
+        ):
+            return rgb
+        return (255, 255, 255)
 
     @property
     def is_on(self) -> bool:
@@ -88,31 +93,6 @@ class RecuairLight(CoordinatorEntity, LightEntity):
         """Return current RGB color."""
         return self._rgb
 
-    @callback
-    def _update_from_coordinator(self) -> None:
-        """Apply light values from the shared device poll."""
-        data = self.coordinator.data
-        if not data:
-            return
-
-        intensity = data.get("light_intensity")
-        if isinstance(intensity, int):
-            self._intensity = intensity
-
-        rgb = data.get("light_rgb")
-        if (
-            isinstance(rgb, tuple)
-            and len(rgb) == 3
-            and all(isinstance(value, int) for value in rgb)
-        ):
-            self._rgb = rgb
-
-    @callback
-    def _handle_coordinator_update(self) -> None:
-        """Update light state when the shared device poll completes."""
-        self._update_from_coordinator()
-        super()._handle_coordinator_update()
-
     async def async_turn_on(self, **kwargs) -> None:
         """Turn on light with optional brightness and RGB values."""
         rgb = kwargs.get(ATTR_RGB_COLOR, self._rgb)
@@ -126,11 +106,7 @@ class RecuairLight(CoordinatorEntity, LightEntity):
             if intensity == 0:
                 intensity = 1
 
-        if (
-            hs_color is not None
-            and isinstance(hs_color, (tuple, list))
-            and len(hs_color) == 2
-        ):
+        if hs_color is not None and isinstance(hs_color, (tuple, list)) and len(hs_color) == 2:
             rgb = color_hs_to_RGB(float(hs_color[0]), float(hs_color[1]))
 
         if not isinstance(rgb, (tuple, list)) or len(rgb) != 3:
@@ -145,10 +121,9 @@ class RecuairLight(CoordinatorEntity, LightEntity):
         except RecuairApiError as err:
             raise HomeAssistantError(str(err)) from err
 
-        self._intensity = intensity
-        self._rgb = (red, green, blue)
-        self.async_write_ha_state()
-        await self.coordinator.async_request_refresh()
+        self.coordinator.async_update_local_state(
+            {"light_intensity": intensity, "light_rgb": (red, green, blue)}
+        )
 
     async def async_turn_off(self, **kwargs) -> None:
         """Turn off light."""
@@ -157,6 +132,4 @@ class RecuairLight(CoordinatorEntity, LightEntity):
         except RecuairApiError as err:
             raise HomeAssistantError(str(err)) from err
 
-        self._intensity = 0
-        self.async_write_ha_state()
-        await self.coordinator.async_request_refresh()
+        self.coordinator.async_update_local_state({"light_intensity": 0})
