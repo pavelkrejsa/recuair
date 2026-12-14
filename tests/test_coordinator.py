@@ -831,6 +831,37 @@ class TestRecuairDiscoveryAndIdentity(unittest.IsolatedAsyncioTestCase):
             "aa:bb:cc:dd:ee:ff_co2",
         )
 
+    async def test_dhcp_already_configured_mac_updates_host_without_http_fetch(
+        self,
+    ) -> None:
+        existing_entry = ConfigEntry(
+            entry_id="entry_bedroom",
+            unique_id="aa:bb:cc:dd:ee:ff",
+            title="Bedroom DC40",
+            data={CONF_HOST: "192.0.2.10", CONF_SCAN_INTERVAL: 60},
+            state=ConfigEntryState.LOADED,
+        )
+        self.hass.config_entries.async_entries = lambda domain=None: [existing_entry]
+
+        flow = recuair_config_flow.RecuairConfigFlow()
+        flow.hass = self.hass
+        flow._entries = [existing_entry]
+        get_data_mock = AsyncMock(return_value=_sample_payload())
+        with patch.object(recuair_config_flow.RecuairApi, "get_data", get_data_mock):
+            result = await flow.async_step_dhcp(
+                DhcpServiceInfo(
+                    ip="192.0.2.77",
+                    hostname="dc40-bedroom",
+                    macaddress="AA:BB:CC:DD:EE:FF",
+                )
+            )
+
+        self.assertEqual(result["type"], "abort")
+        self.assertEqual(result["reason"], "already_configured")
+        get_data_mock.assert_not_awaited()
+        self.assertEqual(existing_entry.data[CONF_HOST], "192.0.2.77")
+        self.assertEqual(len(self.hass.created_tasks), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

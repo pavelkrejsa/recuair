@@ -83,13 +83,26 @@ class RecuairConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     ) -> ConfigFlowResult:
         """Handle device discovery from Home Assistant's DHCP integration."""
         host = discovery_info.ip
+        mac_address = format_mac(discovery_info.macaddress)
+        existing_entry = next(
+            (
+                entry
+                for entry in self._async_current_entries()
+                if entry.unique_id == mac_address
+            ),
+            None,
+        )
+        if existing_entry is not None:
+            async_update_entry_identity(self.hass, existing_entry, mac_address, host)
+            return self.async_abort(reason="already_configured")
+
         session = async_get_clientsession(self.hass)
         device_data = await RecuairApi(host, session).get_data()
         device_name = (device_data or {}).get("device_name")
         if not device_name:
             return self.async_abort(reason="cannot_connect")
         return await self._async_handle_discovered_device(
-            host, format_mac(discovery_info.macaddress), device_name
+            host, mac_address, device_name
         )
 
     async def async_step_zeroconf(

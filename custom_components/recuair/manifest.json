@@ -1,14 +1,9 @@
 {
   "domain": "recuair",
   "name": "Recuair",
-  "documentation": "https://github.com/pavelkrejsa/recuair",
-  "issue_tracker": "https://github.com/pavelkrejsa/recuair/issues",
   "codeowners": ["@pavelkrejsa"],
   "config_flow": true,
-  "iot_class": "local_polling",
-  "version": "0.2.0",
-  "requirements": ["beautifulsoup4==4.12.3"],
-  "dependencies": ["dhcp", "zeroconf"],
+  "dependencies": ["dhcp"],
   "dhcp": [
     {
       "hostname": "dc40*"
@@ -17,6 +12,11 @@
       "registered_devices": true
     }
   ],
+  "documentation": "https://github.com/pavelkrejsa/recuair",
+  "iot_class": "local_polling",
+  "issue_tracker": "https://github.com/pavelkrejsa/recuair/issues",
+  "requirements": ["beautifulsoup4==4.12.3"],
+  "version": "0.2.0",
   "zeroconf": [
     {
       "type": "_http._tcp.local.",
