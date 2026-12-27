@@ -97,14 +97,17 @@ def _install_stubs() -> None:
                 async_update_entry=self._update_entry,
             )
 
-        @staticmethod
-        def _update_entry(entry, *, unique_id=None, data=None, options=None):
+        def _update_entry(self, entry, *, unique_id=None, data=None, options=None):
+            before = (entry.unique_id, entry.data, entry.options)
             if unique_id is not None:
                 entry.unique_id = unique_id
             if data is not None:
                 entry.data = data
             if options is not None:
                 entry.options = options
+            if (entry.unique_id, entry.data, entry.options) != before:
+                for listener in entry.update_listeners:
+                    self.async_create_task(listener(self, entry))
 
         def async_create_task(self, coro):
             self.created_tasks.append(coro)
@@ -138,12 +141,14 @@ def _install_stubs() -> None:
             self.state = state
             self.source = "user"
             self._unloaders = []
+            self.update_listeners = []
 
         def async_on_unload(self, func):
             self._unloaders.append(func)
 
         def add_update_listener(self, listener):
-            return listener
+            self.update_listeners.append(listener)
+            return lambda: self.update_listeners.remove(listener)
 
     class ConfigFlow:
         def __init_subclass__(cls, domain=None, **kwargs):
@@ -771,6 +776,7 @@ class TestRecuairDiscoveryAndIdentity(unittest.IsolatedAsyncioTestCase):
             connections=set(),
         )
         registry = dr.DeviceRegistry([device])
+        existing_entry.add_update_listener(recuair_init.update_listener)
         self.hass.config_entries.async_entries = lambda domain=None: [existing_entry]
 
         flow = recuair_config_flow.RecuairConfigFlow()
@@ -847,6 +853,7 @@ class TestRecuairDiscoveryAndIdentity(unittest.IsolatedAsyncioTestCase):
             data={CONF_HOST: "192.0.2.10", CONF_SCAN_INTERVAL: 60},
             state=ConfigEntryState.LOADED,
         )
+        existing_entry.add_update_listener(recuair_init.update_listener)
         self.hass.config_entries.async_entries = lambda domain=None: [existing_entry]
 
         flow = recuair_config_flow.RecuairConfigFlow()

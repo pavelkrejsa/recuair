@@ -5,7 +5,7 @@ from ipaddress import ip_address
 import re
 
 from homeassistant.components import dhcp
-from homeassistant.config_entries import ConfigEntry, ConfigEntryState
+from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_HOST
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
@@ -174,8 +174,6 @@ def async_update_entry_host(
         data=updated_data,
         options=updated_options,
     )
-    if entry.state is ConfigEntryState.LOADED:
-        hass.async_create_task(hass.config_entries.async_reload(entry.entry_id))
     return True
 
 
@@ -237,7 +235,6 @@ def async_update_entry_identity(
                 new_connections=new_connections,
             )
 
-    current_host = entry.options.get(CONF_HOST, entry.data.get(CONF_HOST))
     updated_data = {**entry.data, CONF_HOST: host}
     updated_options = dict(entry.options)
     if CONF_HOST in updated_options:
@@ -249,6 +246,4 @@ def async_update_entry_identity(
         data=updated_data,
         options=updated_options,
     )
-    if current_host != host and entry.state is ConfigEntryState.LOADED:
-        hass.async_create_task(hass.config_entries.async_reload(entry.entry_id))
     return True
