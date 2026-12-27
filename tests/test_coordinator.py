@@ -862,6 +862,57 @@ class TestRecuairDiscoveryAndIdentity(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(existing_entry.data[CONF_HOST], "192.0.2.77")
         self.assertEqual(len(self.hass.created_tasks), 1)
 
+    async def test_setup_ignores_mac_of_another_device_on_stale_host(self) -> None:
+        for unique_id in ("aa:bb:cc:dd:ee:ff", "Bedroom"):
+            entry = ConfigEntry(
+                unique_id=unique_id,
+                data={CONF_HOST: "192.0.2.10", CONF_SCAN_INTERVAL: 60},
+            )
+            with (
+                self.subTest(unique_id=unique_id),
+                patch.object(
+                    recuair_init.RecuairApi, "get_data", AsyncMock(return_value=None)
+                ),
+                patch.object(
+                    recuair_init,
+                    "async_get_mac_for_host",
+                    AsyncMock(return_value="11:22:33:44:55:66"),
+                ),
+            ):
+                with self.assertRaises(UpdateFailed):
+                    await recuair_init.async_setup_entry(self.hass, entry)
+                self.assertEqual(entry.unique_id, unique_id)
+
+    async def test_setup_moves_named_entry_to_mac_after_unit_answers(self) -> None:
+        entry = ConfigEntry(
+            unique_id="Bedroom",
+            data={CONF_HOST: "192.0.2.10", CONF_SCAN_INTERVAL: 60},
+        )
+        entities = er.EntityRegistry(
+            [er.RegistryEntry("sensor.bedroom_co2", "{('recuair', 'Bedroom')}_co2")]
+        )
+        with (
+            patch.object(
+                recuair_init.RecuairApi,
+                "get_data",
+                AsyncMock(return_value=_sample_payload()),
+            ),
+            patch.object(
+                recuair_init,
+                "async_get_mac_for_host",
+                AsyncMock(return_value="aa:bb:cc:dd:ee:ff"),
+            ),
+            patch.object(er, "async_get", return_value=entities),
+        ):
+            self.assertTrue(await recuair_init.async_setup_entry(self.hass, entry))
+
+        self.assertEqual(entry.unique_id, "aa:bb:cc:dd:ee:ff")
+        self.assertEqual(entities.entries[0].unique_id, "aa:bb:cc:dd:ee:ff_co2")
+        coordinator = self.hass.data["recuair"][entry.entry_id]
+        self.assertEqual(
+            coordinator.device_info["identifiers"], {("recuair", "aa:bb:cc:dd:ee:ff")}
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

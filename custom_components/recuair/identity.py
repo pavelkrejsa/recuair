@@ -31,6 +31,16 @@ def is_mac_address(value: str | None) -> bool:
     return bool(value and _MAC_PATTERN.fullmatch(value.casefold()))
 
 
+def can_adopt_mac(entry: ConfigEntry, device_name: str | None) -> bool:
+    """Return True when an entry without a MAC ID belongs to the named device."""
+    if not device_name:
+        return False
+    return (
+        entry.unique_id is None
+        or entry.unique_id.casefold() == device_name.casefold()
+    )
+
+
 async def async_get_mac_for_host(hass: HomeAssistant, host: str) -> str | None:
     """Return the MAC reported by Home Assistant DHCP discovery for a host."""
     normalized_host = _normalize_host(host)

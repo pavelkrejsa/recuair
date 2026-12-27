@@ -31,24 +31,28 @@ class RecuairDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """Initialize the Recuair coordinator."""
         self.api = api
         self.entry = entry
-        host = entry.options.get(CONF_HOST, entry.data[CONF_HOST])
         scan_interval = entry.options.get(
             CONF_SCAN_INTERVAL,
             entry.data.get(CONF_SCAN_INTERVAL, 60),
-        )
-        self.device_info = DeviceInfo(
-            identifiers={(DOMAIN, entry.unique_id)},
-            connections=mac_connection(entry),
-            name=entry.title,
-            manufacturer="Recuair",
-            model=MODEL,
-            configuration_url=f"http://{host}",
         )
         super().__init__(
             hass,
             _LOGGER,
             name=f"{DOMAIN}_{entry.title}",
             update_interval=timedelta(seconds=scan_interval),
+        )
+
+    @property
+    def device_info(self) -> DeviceInfo:
+        """Return device info for the entry's current ID, which setup can change."""
+        host = self.entry.options.get(CONF_HOST, self.entry.data[CONF_HOST])
+        return DeviceInfo(
+            identifiers={(DOMAIN, self.entry.unique_id)},
+            connections=mac_connection(self.entry),
+            name=self.entry.title,
+            manufacturer="Recuair",
+            model=MODEL,
+            configuration_url=f"http://{host}",
         )
 
     async def _async_update_data(self) -> dict[str, Any]:

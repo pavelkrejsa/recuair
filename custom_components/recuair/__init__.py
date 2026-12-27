@@ -10,6 +10,7 @@ from .coordinator import RecuairDataUpdateCoordinator
 from .identity import (
     async_get_mac_for_host,
     async_update_entry_identity,
+    can_adopt_mac,
     is_mac_address,
     migrate_sensor_entity_ids,
 )
@@ -23,21 +24,24 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     # Options override data
     host = entry.options.get(CONF_HOST, entry.data[CONF_HOST])
-    mac_address = await async_get_mac_for_host(hass, host)
-    if not mac_address and is_mac_address(entry.unique_id):
-        assert entry.unique_id is not None
-        mac_address = entry.unique_id.casefold()
-    if mac_address and entry.unique_id != mac_address:
-        async_update_entry_identity(hass, entry, mac_address, host)
-        host = entry.options.get(CONF_HOST, entry.data[CONF_HOST])
-    if is_mac_address(entry.unique_id):
-        assert entry.unique_id is not None
-        migrate_sensor_entity_ids(hass, entry, entry.unique_id.casefold())
-
     session = async_get_clientsession(hass)
     api = RecuairApi(host, session)
     coordinator = RecuairDataUpdateCoordinator(hass, entry, api)
     await coordinator.async_config_entry_first_refresh()
+
+    # Another device can hold a stale host, so use its DHCP MAC only after the
+    # unit has answered there with this entry's name. Never replace a known MAC.
+    mac_address = None
+    if is_mac_address(entry.unique_id):
+        assert entry.unique_id is not None
+        mac_address = entry.unique_id.casefold()
+    elif can_adopt_mac(entry, coordinator.data.get("device_name")):
+        mac_address = await async_get_mac_for_host(hass, host)
+    if mac_address and entry.unique_id != mac_address:
+        async_update_entry_identity(hass, entry, mac_address, host)
+    if is_mac_address(entry.unique_id):
+        assert entry.unique_id is not None
+        migrate_sensor_entity_ids(hass, entry, entry.unique_id.casefold())
 
     hass.data[DOMAIN][entry.entry_id] = coordinator
 
