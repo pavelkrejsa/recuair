@@ -200,7 +200,8 @@ def async_update_entry_identity(
         None,
     )
     if conflicting_entry is not None:
-        return False
+        # An ignored card can own this MAC. Follow the unit's new IP anyway.
+        return async_update_entry_host(hass, entry, host)
 
     previous_unique_id = entry.unique_id
     registry = dr.async_get(hass)

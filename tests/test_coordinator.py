@@ -903,6 +903,21 @@ class TestRecuairDiscoveryAndIdentity(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(entry.unique_id, "Bedroom")
         self.assertEqual(entry.data[CONF_HOST], "192.0.2.55")
 
+    async def test_host_is_updated_when_the_mac_card_was_ignored(self) -> None:
+        mac_address = "aa:bb:cc:dd:ee:ff"
+        ignored = ConfigEntry(entry_id="entry_ignored", unique_id=mac_address)
+        ignored.source = "ignore"
+        entry = ConfigEntry(
+            unique_id="Bedroom",
+            data={CONF_HOST: "192.0.2.10", CONF_SCAN_INTERVAL: 60},
+        )
+        _, result = await self._discover_over_dhcp(
+            [ignored, entry], "Bedroom", "192.0.2.55", mac_address
+        )
+        self.assertEqual(result["type"], "abort")
+        self.assertEqual(entry.data[CONF_HOST], "192.0.2.55")
+        self.assertEqual(ignored.unique_id, mac_address)
+
     async def _discover_over_dhcp(self, entries, device_name, host, mac_address):
         """Run DHCP discovery of one unit against the given entries."""
         self.hass.config_entries.async_entries = lambda domain=None: entries

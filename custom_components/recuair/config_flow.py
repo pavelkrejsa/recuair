@@ -75,9 +75,12 @@ class RecuairConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         device_name: str,
     ) -> bool:
         """Update the entry that covers this device, or return False without one."""
+        # The user can ignore one card of a unit and add the other, so an ignored
+        # entry counts only when no real entry matches.
+        unique_id = mac_address or device_name
         entry = self._find_existing_entry(
-            host, mac_address or device_name, device_name
-        )
+            host, unique_id, device_name, include_ignore=False
+        ) or self._find_existing_entry(host, unique_id, device_name)
         if entry is None:
             return False
         if mac_address is None:
@@ -113,7 +116,7 @@ class RecuairConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         existing_entry = next(
             (
                 entry
-                for entry in self._async_current_entries()
+                for entry in self._async_current_entries(include_ignore=False)
                 if entry.unique_id == mac_address
             ),
             None,
