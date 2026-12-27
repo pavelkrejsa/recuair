@@ -89,6 +89,18 @@ class RecuairConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             async_update_entry_identity(self.hass, entry, mac_address, host)
         return True
 
+    def _async_close_cards_with_old_host(self, unique_id: str, host: str) -> None:
+        """Close open discovery cards of this unit that show another host.
+
+        The unit answered at the new host. A card with the old host cannot add the
+        unit, and Home Assistant rejects the new card while the old one is open.
+        """
+        for flow in self._async_in_progress(match_context={"unique_id": unique_id}):
+            # Only discovery cards have a host here, so a manual setup continues.
+            card_host = flow["context"].get("title_placeholders", {}).get("host")
+            if card_host is not None and card_host != host:
+                self.hass.config_entries.flow.async_abort(flow["flow_id"])
+
     async def _async_handle_discovered_device(
         self, host: str, mac_address: str | None, device_name: str
     ) -> ConfigFlowResult:
@@ -97,10 +109,11 @@ class RecuairConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         if self._async_update_existing_entry(host, mac_address, device_name):
             return self.async_abort(reason="already_configured")
 
+        self._async_close_cards_with_old_host(unique_id, host)
         await self.async_set_unique_id(unique_id)
         self._abort_if_unique_id_configured(updates={CONF_HOST: host})
         device_title = _device_title(device_name)
-        self.context["title_placeholders"] = {"name": device_title}
+        self.context["title_placeholders"] = {"name": device_title, "host": host}
         self._discovered_host = host
         self._discovered_mac = mac_address
         self._discovered_device_name = device_name

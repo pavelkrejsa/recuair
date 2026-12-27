@@ -172,8 +172,18 @@ def _install_stubs() -> None:
                 if include_ignore is not False or entry.source != "ignore"
             ]
 
+        def _async_in_progress(self, match_context=None):
+            return self.hass.config_entries.flow.async_progress_by_handler(
+                self.domain, match_context=match_context
+            )
+
         async def async_set_unique_id(self, unique_id, *, raise_on_progress=True):
+            if raise_on_progress and self._async_in_progress(
+                match_context={"unique_id": unique_id}
+            ):
+                raise RuntimeError("already_in_progress")
             self._unique_id = unique_id
+            self.context["unique_id"] = unique_id
 
         def _abort_if_unique_id_configured(self, updates=None):
             return None
@@ -1009,6 +1019,33 @@ class TestRecuairDiscoveryAndIdentity(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(result.get("reason"), expected_reason)
                 self.assertEqual(entry.unique_id, unique_id)
                 self.assertEqual(entry.data[CONF_HOST], "192.0.2.55")
+
+    async def test_moved_unit_replaces_only_its_card_with_the_old_host(self) -> None:
+        bedroom_mac = "aa:bb:cc:dd:ee:ff"
+        cards = {}
+        flows = self.hass.config_entries.flow
+        flows.async_progress_by_handler.side_effect = lambda _handler, match_context: [
+            {"flow_id": flow_id, "context": context}
+            for flow_id, context in cards.items()
+            if match_context.items() <= context.items()
+        ]
+        flows.async_abort.side_effect = cards.pop
+        for flow_id, name, host, mac_address in (
+            ("bedroom", "Bedroom", "192.0.2.10", bedroom_mac),
+            ("living", "Living", "192.0.2.20", "11:22:33:44:55:66"),
+        ):
+            flow, _ = await self._discover_over_dhcp([], name, host, mac_address)
+            cards[flow_id] = flow.context
+
+        with self.assertRaisesRegex(RuntimeError, "already_in_progress"):
+            await self._discover_over_dhcp([], "Bedroom", "192.0.2.10", bedroom_mac)
+        self.assertEqual(set(cards), {"bedroom", "living"})
+
+        _, result = await self._discover_over_dhcp(
+            [], "Bedroom", "192.0.2.55", bedroom_mac
+        )
+        self.assertEqual(result["type"], "form")
+        self.assertEqual(set(cards), {"living"})
 
     async def test_mac_lookup_ignores_host_with_several_dhcp_records(self) -> None:
         unit = DhcpServiceInfo("192.0.2.23", "dc40", "aabbccddeeff")
