@@ -12,6 +12,7 @@ All notable changes to this project will be documented in this file.
 ### Changed
 - The integration moved from `recuair` to `custom_components/recuair` in the repository.
 - Config entries, devices and sensors use the MAC address of the unit as their ID when Home Assistant knows it. Existing entries and sensors are migrated and keep their entity IDs. Duplicate sensor registry entries are removed. Without a MAC address, the ID based on the device name stays in use.
+- An entry whose unit was renamed after it was added keeps the ID based on the old name and does not follow a new IP address. A warning in the log shows this. To move the entry to the MAC address, set the old name on the unit and restart Home Assistant. When the entry uses the MAC address, the unit can have any name.
 
 ### Fixed
 - The setup dialog shows a readable message when a unit is already configured.

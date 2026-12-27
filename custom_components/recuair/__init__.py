@@ -1,4 +1,6 @@
 """The Recuair integration."""
+import logging
+
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_HOST
 from homeassistant.core import HomeAssistant
@@ -14,6 +16,8 @@ from .identity import (
     is_mac_address,
     migrate_sensor_entity_ids,
 )
+
+_LOGGER = logging.getLogger(__name__)
 
 PLATFORMS = ["sensor", "select", "number", "light"]
 
@@ -32,11 +36,20 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # Another device can hold a stale host, so use its DHCP MAC only after the
     # unit has answered there with this entry's name. Never replace a known MAC.
     mac_address = None
+    device_name = coordinator.data.get("device_name")
     if is_mac_address(entry.unique_id):
         assert entry.unique_id is not None
         mac_address = entry.unique_id.casefold()
-    elif can_adopt_mac(entry, coordinator.data.get("device_name")):
+    elif can_adopt_mac(entry, device_name):
         mac_address = await async_get_mac_for_host(hass, host)
+    elif device_name:
+        _LOGGER.warning(
+            "The unit at %s has the name %s, but it was added as %s. If it was "
+            "renamed, this entry cannot follow a new IP address of the unit",
+            host,
+            device_name,
+            entry.unique_id,
+        )
     if mac_address and entry.unique_id != mac_address:
         async_update_entry_identity(hass, entry, mac_address, host)
     if is_mac_address(entry.unique_id):
