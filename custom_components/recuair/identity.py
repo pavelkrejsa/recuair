@@ -47,13 +47,15 @@ async def async_get_mac_for_host(hass: HomeAssistant, host: str) -> str | None:
     discovered = getattr(dhcp, "async_discovered_service_info", None)
     if discovered is None:
         return None
-    for service_info in discovered(hass):
-        if _normalize_host(service_info.ip) != normalized_host:
-            continue
-        mac_address = format_mac(service_info.macaddress)
-        if _MAC_PATTERN.fullmatch(mac_address):
-            return mac_address
-    return None
+    mac_addresses = {
+        mac_address
+        for service_info in discovered(hass)
+        if _normalize_host(service_info.ip) == normalized_host
+        and _MAC_PATTERN.fullmatch(mac_address := format_mac(service_info.macaddress))
+    }
+    # Home Assistant keeps records of devices that held this IP earlier, so more
+    # than one MAC does not identify the unit.
+    return mac_addresses.pop() if len(mac_addresses) == 1 else None
 
 
 def mac_connection(entry: ConfigEntry) -> set[tuple[str, str]]:

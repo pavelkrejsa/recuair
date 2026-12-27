@@ -455,6 +455,7 @@ def _install_stubs() -> None:
 
 _install_stubs()
 
+from homeassistant.components import dhcp  # noqa: E402
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState  # noqa: E402
 from homeassistant.const import CONF_HOST, CONF_SCAN_INTERVAL  # noqa: E402
 from homeassistant.core import HomeAssistant  # noqa: E402
@@ -915,6 +916,27 @@ class TestRecuairDiscoveryAndIdentity(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(stale.unique_id, "Bedroom")
         self.assertEqual(moved.unique_id, "11:22:33:44:55:66")
         self.assertEqual(moved.data[CONF_HOST], "192.0.2.10")
+
+    async def test_mac_lookup_ignores_host_with_several_dhcp_records(self) -> None:
+        unit = DhcpServiceInfo("192.0.2.23", "dc40", "aabbccddeeff")
+        phone = DhcpServiceInfo("192.0.2.23", "phone", "112233445566")
+        other = DhcpServiceInfo("192.0.2.40", "tablet", "223344556677")
+        for records, expected in (
+            ([other, unit, unit], "aa:bb:cc:dd:ee:ff"),
+            ([phone, unit], None),
+        ):
+            with (
+                self.subTest(expected=expected),
+                patch.object(
+                    dhcp, "async_discovered_service_info", return_value=records
+                ),
+            ):
+                self.assertEqual(
+                    await recuair_identity.async_get_mac_for_host(
+                        self.hass, "192.0.2.23"
+                    ),
+                    expected,
+                )
 
     async def test_setup_ignores_mac_of_another_device_on_stale_host(self) -> None:
         for unique_id in ("aa:bb:cc:dd:ee:ff", "Bedroom"):
