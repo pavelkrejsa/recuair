@@ -2,6 +2,20 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.2.0] - Unreleased
+
+### Added
+- Installation through HACS. The minimum Home Assistant version is 2025.2.0.
+- Automatic discovery over mDNS and DHCP. A new IP address of a configured unit is stored when Home Assistant discovers the unit again.
+- Brand icons for the integration.
+
+### Changed
+- The integration moved from `recuair` to `custom_components/recuair` in the repository.
+- Config entries, devices and sensors use the MAC address of the unit as their ID when Home Assistant knows it. Existing entries and sensors are migrated and keep their entity IDs. Duplicate sensor registry entries are removed. Without a MAC address, the ID based on the device name stays in use.
+
+### Fixed
+- The setup dialog shows a readable message when a unit is already configured.
+
 ## [0.1.4] - 2026-11-25
 
 ### Fixed
