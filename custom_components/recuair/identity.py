@@ -246,4 +246,14 @@ def async_update_entry_identity(
         data=updated_data,
         options=updated_options,
     )
+    if previous_unique_id == normalized_mac:
+        # The flow with this MAC can be the one that is adding this entry now.
+        return True
+    # Home Assistant replaces an entry when the user ignores a discovery card
+    # with the same ID, so close the card that still has this MAC.
+    flow_manager = hass.config_entries.flow
+    for flow in flow_manager.async_progress_by_handler(
+        DOMAIN, match_context={"unique_id": normalized_mac}
+    ):
+        flow_manager.async_abort(flow["flow_id"])
     return True

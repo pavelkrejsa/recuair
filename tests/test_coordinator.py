@@ -8,7 +8,7 @@ import importlib
 import sys
 import types
 import unittest
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 
 def _install_stubs() -> None:
@@ -95,6 +95,10 @@ def _install_stubs() -> None:
                 async_reload=AsyncMock(return_value=None),
                 async_entries=lambda domain=None: [],
                 async_update_entry=self._update_entry,
+                flow=types.SimpleNamespace(
+                    async_progress_by_handler=Mock(return_value=[]),
+                    async_abort=Mock(),
+                ),
             )
 
         def _update_entry(self, entry, *, unique_id=None, data=None, options=None):
@@ -855,6 +859,9 @@ class TestRecuairDiscoveryAndIdentity(unittest.IsolatedAsyncioTestCase):
         )
         existing_entry.add_update_listener(recuair_init.update_listener)
         self.hass.config_entries.async_entries = lambda domain=None: [existing_entry]
+        self.hass.config_entries.flow.async_progress_by_handler.return_value = [
+            {"flow_id": "adding_this_entry"}
+        ]
 
         flow = recuair_config_flow.RecuairConfigFlow()
         flow.hass = self.hass
@@ -874,6 +881,8 @@ class TestRecuairDiscoveryAndIdentity(unittest.IsolatedAsyncioTestCase):
         get_data_mock.assert_not_awaited()
         self.assertEqual(existing_entry.data[CONF_HOST], "192.0.2.77")
         self.assertEqual(len(self.hass.created_tasks), 1)
+        # The flow that is adding this entry can still be in progress.
+        self.hass.config_entries.flow.async_abort.assert_not_called()
 
     async def test_host_is_updated_when_another_device_owns_the_mac(self) -> None:
         entry = ConfigEntry(
@@ -1049,8 +1058,15 @@ class TestRecuairDiscoveryAndIdentity(unittest.IsolatedAsyncioTestCase):
             ),
             patch.object(er, "async_get", return_value=entities),
         ):
+            flows = self.hass.config_entries.flow
+            flows.async_progress_by_handler.return_value = [{"flow_id": "mac_card"}]
             self.assertTrue(await recuair_init.async_setup_entry(self.hass, entry))
 
+        # Ignoring an open card with the new ID would delete this entry.
+        flows.async_progress_by_handler.assert_called_once_with(
+            "recuair", match_context={"unique_id": "aa:bb:cc:dd:ee:ff"}
+        )
+        flows.async_abort.assert_called_once_with("mac_card")
         self.assertEqual(entry.unique_id, "aa:bb:cc:dd:ee:ff")
         self.assertEqual(entities.entries[0].unique_id, "aa:bb:cc:dd:ee:ff_co2")
         coordinator = self.hass.data["recuair"][entry.entry_id]
