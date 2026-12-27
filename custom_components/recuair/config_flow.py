@@ -19,6 +19,8 @@ from .identity import (
     async_get_mac_for_host,
     async_update_entry_host,
     async_update_entry_identity,
+    can_adopt_mac,
+    is_mac_address,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -39,35 +41,50 @@ class RecuairConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     def _find_existing_entry(
         self, host: str, unique_id: str, device_name: str
     ) -> ConfigEntry | None:
-        """Find an existing config entry matching this device by ID, host, or name."""
-        normalized_host = host.strip()
-        device_name_cf = device_name.casefold()
-        for entry in self._async_current_entries():
-            if (
-                entry.unique_id == unique_id
-                or entry.data.get(CONF_HOST) == normalized_host
-                or entry.options.get(CONF_HOST) == normalized_host
-                or (
-                    entry.unique_id is not None
-                    and entry.unique_id.casefold() == device_name_cf
-                )
-            ):
+        """Find the config entry for this device by ID, then name, then host."""
+        entries = self._async_current_entries()
+        for entry in entries:
+            if entry.unique_id == unique_id:
                 return entry
+        for entry in entries:
+            if entry.unique_id is not None and can_adopt_mac(entry, device_name):
+                return entry
+
+        # A host can be stale, so it is the weakest match and never outweighs
+        # two different MACs.
+        normalized_host = host.strip()
+        for entry in entries:
+            if (
+                entry.options.get(CONF_HOST, entry.data.get(CONF_HOST))
+                != normalized_host
+            ):
+                continue
+            if is_mac_address(unique_id) and is_mac_address(entry.unique_id):
+                continue
+            return entry
         return None
+
+    def _async_update_existing_entry(
+        self, host: str, mac_address: str | None, device_name: str
+    ) -> bool:
+        """Update the entry that covers this device, or return False without one."""
+        entry = self._find_existing_entry(
+            host, mac_address or device_name, device_name
+        )
+        if entry is None:
+            return False
+        if mac_address is None:
+            async_update_entry_host(self.hass, entry, host)
+        elif entry.unique_id == mac_address or can_adopt_mac(entry, device_name):
+            async_update_entry_identity(self.hass, entry, mac_address, host)
+        return True
 
     async def _async_handle_discovered_device(
         self, host: str, mac_address: str | None, device_name: str
     ) -> ConfigFlowResult:
         """Identify a discovered device by DHCP MAC when available, else device name."""
         unique_id = mac_address or device_name
-        existing_entry = self._find_existing_entry(host, unique_id, device_name)
-        if existing_entry is not None:
-            if mac_address is not None:
-                async_update_entry_identity(
-                    self.hass, existing_entry, mac_address, host
-                )
-            else:
-                async_update_entry_host(self.hass, existing_entry, host)
+        if self._async_update_existing_entry(host, mac_address, device_name):
             return self.async_abort(reason="already_configured")
 
         await self.async_set_unique_id(unique_id)
@@ -174,23 +191,9 @@ class RecuairConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     else:
                         mac_address = await async_get_mac_for_host(self.hass, host)
                         unique_id = mac_address or device_name
-                        existing_entry = self._find_existing_entry(
-                            host, unique_id, device_name
-                        )
-                        if existing_entry is not None:
-                            if mac_address is not None:
-                                async_update_entry_identity(
-                                    self.hass,
-                                    existing_entry,
-                                    mac_address,
-                                    host,
-                                )
-                            else:
-                                async_update_entry_host(
-                                    self.hass,
-                                    existing_entry,
-                                    host,
-                                )
+                        if self._async_update_existing_entry(
+                            host, mac_address, device_name
+                        ):
                             return self.async_abort(reason="already_configured")
                         await self.async_set_unique_id(unique_id)
                         self._abort_if_unique_id_configured()

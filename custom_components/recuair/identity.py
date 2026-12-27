@@ -185,6 +185,12 @@ def async_update_entry_identity(
 ) -> bool:
     """Move an existing name-based entry and device registry record to its MAC."""
     normalized_mac = format_mac(mac_address)
+    if (
+        is_mac_address(entry.unique_id)
+        and entry.unique_id.casefold() != normalized_mac
+    ):
+        return False
+
     conflicting_entry = next(
         (
             other

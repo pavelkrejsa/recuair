@@ -862,6 +862,60 @@ class TestRecuairDiscoveryAndIdentity(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(existing_entry.data[CONF_HOST], "192.0.2.77")
         self.assertEqual(len(self.hass.created_tasks), 1)
 
+    async def _discover_over_dhcp(self, entries, device_name, host, mac_address):
+        """Run DHCP discovery of one unit against the given entries."""
+        self.hass.config_entries.async_entries = lambda domain=None: entries
+        flow = recuair_config_flow.RecuairConfigFlow()
+        flow.hass = self.hass
+        flow._entries = entries
+        payload = {**_sample_payload(), "device_name": device_name}
+        with patch.object(
+            recuair_config_flow.RecuairApi, "get_data", AsyncMock(return_value=payload)
+        ):
+            result = await flow.async_step_dhcp(
+                DhcpServiceInfo(ip=host, hostname="dc40", macaddress=mac_address)
+            )
+        return flow, result
+
+    async def test_new_unit_on_stale_host_does_not_take_over_entry(self) -> None:
+        cases = (
+            ("aa:bb:cc:dd:ee:ff", {}, "form"),
+            ("aa:bb:cc:dd:ee:ff", {CONF_HOST: "192.0.2.20"}, "form"),
+            ("Bedroom", {}, "abort"),
+        )
+        for unique_id, options, expected_type in cases:
+            entry = ConfigEntry(
+                unique_id=unique_id,
+                data={CONF_HOST: "192.0.2.10", CONF_SCAN_INTERVAL: 60},
+                options=dict(options),
+            )
+            with self.subTest(unique_id=unique_id, options=options):
+                _, result = await self._discover_over_dhcp(
+                    [entry], "Living", "192.0.2.10", "11:22:33:44:55:66"
+                )
+                self.assertEqual(result["type"], expected_type)
+                self.assertEqual(entry.unique_id, unique_id)
+                self.assertEqual(entry.data[CONF_HOST], "192.0.2.10")
+                self.assertEqual(entry.options, options)
+
+    async def test_name_match_wins_over_stale_host_of_another_entry(self) -> None:
+        stale = ConfigEntry(
+            entry_id="entry_stale",
+            unique_id="Bedroom",
+            data={CONF_HOST: "192.0.2.10", CONF_SCAN_INTERVAL: 60},
+        )
+        moved = ConfigEntry(
+            entry_id="entry_moved",
+            unique_id="Living",
+            data={CONF_HOST: "192.0.2.11", CONF_SCAN_INTERVAL: 60},
+        )
+        await self._discover_over_dhcp(
+            [stale, moved], "Living", "192.0.2.10", "11:22:33:44:55:66"
+        )
+        self.assertEqual(stale.unique_id, "Bedroom")
+        self.assertEqual(moved.unique_id, "11:22:33:44:55:66")
+        self.assertEqual(moved.data[CONF_HOST], "192.0.2.10")
+
     async def test_setup_ignores_mac_of_another_device_on_stale_host(self) -> None:
         for unique_id in ("aa:bb:cc:dd:ee:ff", "Bedroom"):
             entry = ConfigEntry(
