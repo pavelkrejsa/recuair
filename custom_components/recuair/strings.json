@@ -22,6 +22,8 @@
       "unknown": "Unknown error"
     },
     "abort": {
+      "already_configured": "Device is already configured",
+      "already_in_progress": "Configuration of this device is already in progress",
       "cannot_connect": "Could not connect to the discovered Recuair device"
     }
   },
