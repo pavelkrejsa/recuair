@@ -39,8 +39,10 @@ class RecuairApi:
                     raise RecuairApiError(
                         f"Unknown response status {response.status} for write operation"
                     )
-        except aiohttp.ClientError as err:
-            raise RecuairApiError(f"Error writing to Recuair unit: {err}") from err
+        except (aiohttp.ClientError, TimeoutError) as err:
+            # A timeout has an empty message, so show the exception type instead.
+            message = str(err) or type(err).__name__
+            raise RecuairApiError(f"Error writing to Recuair unit: {message}") from err
 
     async def async_set_mode(self, mode: str) -> None:
         """Set operation mode."""
@@ -80,7 +82,7 @@ class RecuairApi:
                 soup = BeautifulSoup(html, "html.parser")
                 return self._parse_data(soup)
         except Exception as e:
-            _LOGGER.error("Error fetching data from Recuair unit: %s", e)
+            _LOGGER.error("Error fetching data from Recuair unit: %r", e)
             return None
 
     def _parse_data(self, soup):
