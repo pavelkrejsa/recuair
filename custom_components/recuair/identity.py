@@ -218,7 +218,9 @@ def async_update_entry_identity(
             registry, (dr.CONNECTION_NETWORK_MAC, normalized_mac), entry.entry_id
         )
         if mac_device is not None and mac_device.id != device.id:
-            return False
+            # Before Home Assistant 2026.8 another integration's device can own
+            # this MAC. Keep the current ID then, but follow the unit's new IP.
+            return async_update_entry_host(hass, entry, host)
         new_identifiers = set(device.identifiers)
         if previous_identifier is not None and previous_unique_id != normalized_mac:
             new_identifiers.discard(previous_identifier)
