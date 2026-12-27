@@ -136,6 +136,7 @@ def _install_stubs() -> None:
             self.data = data or {}
             self.options = options or {}
             self.state = state
+            self.source = "user"
             self._unloaders = []
 
         def async_on_unload(self, func):
@@ -155,10 +156,14 @@ def _install_stubs() -> None:
             self._unique_id = None
             self._entries = []
 
-        def _async_current_entries(self):
-            return list(self._entries)
+        def _async_current_entries(self, include_ignore=None):
+            return [
+                entry
+                for entry in self._entries
+                if include_ignore is not False or entry.source != "ignore"
+            ]
 
-        async def async_set_unique_id(self, unique_id):
+        async def async_set_unique_id(self, unique_id, *, raise_on_progress=True):
             self._unique_id = unique_id
 
         def _abort_if_unique_id_configured(self, updates=None):
@@ -916,6 +921,44 @@ class TestRecuairDiscoveryAndIdentity(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(stale.unique_id, "Bedroom")
         self.assertEqual(moved.unique_id, "11:22:33:44:55:66")
         self.assertEqual(moved.data[CONF_HOST], "192.0.2.10")
+
+    async def test_leftover_discovery_card_does_not_break_the_configured_unit(
+        self,
+    ) -> None:
+        mac_address = "aa:bb:cc:dd:ee:ff"
+        for source, unique_id, answer, expected_type, expected_reason in (
+            ("zeroconf", "Bedroom", "Bedroom", "abort", "already_configured"),
+            ("zeroconf", mac_address, None, "abort", "already_configured"),
+            ("ignore", "Bedroom", "Bedroom", "create_entry", None),
+            ("ignore", "Bedroom", "Living", "abort", "cannot_connect"),
+            ("ignore", "Bedroom", None, "form", None),
+        ):
+            with self.subTest(source=source, unique_id=unique_id, answer=answer):
+                flow, result = await self._discover_over_dhcp(
+                    [], "Bedroom", "192.0.2.10", mac_address
+                )
+                self.assertEqual(result["type"], "form")
+
+                # The other card of the unit is handled during the request.
+                entry = ConfigEntry(
+                    unique_id=unique_id, data={CONF_HOST: "192.0.2.55"}
+                )
+                entry.source = source
+
+                async def get_data(_api, flow=flow, entry=entry, name=answer):
+                    flow._entries = [entry]
+                    return {**_sample_payload(), "device_name": name} if name else None
+
+                with patch.object(
+                    recuair_config_flow.RecuairApi, "get_data", get_data
+                ):
+                    result = await flow.async_step_discovery_confirm(
+                        {CONF_SCAN_INTERVAL: 60}
+                    )
+                self.assertEqual(result["type"], expected_type)
+                self.assertEqual(result.get("reason"), expected_reason)
+                self.assertEqual(entry.unique_id, unique_id)
+                self.assertEqual(entry.data[CONF_HOST], "192.0.2.55")
 
     async def test_mac_lookup_ignores_host_with_several_dhcp_records(self) -> None:
         unit = DhcpServiceInfo("192.0.2.23", "dc40", "aabbccddeeff")

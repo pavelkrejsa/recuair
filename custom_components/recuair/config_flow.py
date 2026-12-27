@@ -39,10 +39,14 @@ class RecuairConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     VERSION = 1
 
     def _find_existing_entry(
-        self, host: str, unique_id: str, device_name: str
+        self,
+        host: str,
+        unique_id: str,
+        device_name: str,
+        include_ignore: bool | None = None,
     ) -> ConfigEntry | None:
         """Find the config entry for this device by ID, then name, then host."""
-        entries = self._async_current_entries()
+        entries = self._async_current_entries(include_ignore)
         for entry in entries:
             if entry.unique_id == unique_id:
                 return entry
@@ -65,7 +69,10 @@ class RecuairConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         return None
 
     def _async_update_existing_entry(
-        self, host: str, mac_address: str | None, device_name: str
+        self,
+        host: str,
+        mac_address: str | None,
+        device_name: str,
     ) -> bool:
         """Update the entry that covers this device, or return False without one."""
         entry = self._find_existing_entry(
@@ -92,6 +99,8 @@ class RecuairConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         device_title = _device_title(device_name)
         self.context["title_placeholders"] = {"name": device_title}
         self._discovered_host = host
+        self._discovered_mac = mac_address
+        self._discovered_device_name = device_name
         self._discovered_device_title = device_title
         return await self.async_step_discovery_confirm()
 
@@ -149,13 +158,33 @@ class RecuairConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             if user_input[CONF_SCAN_INTERVAL] < 60:
                 errors["base"] = "min_scan_interval"
             else:
-                return self.async_create_entry(
-                    title=self._discovered_device_title,
-                    data={
-                        CONF_HOST: self._discovered_host,
-                        CONF_SCAN_INTERVAL: user_input[CONF_SCAN_INTERVAL],
-                    },
-                )
+                session = async_get_clientsession(self.hass)
+                data = await RecuairApi(self._discovered_host, session).get_data()
+                # One unit can have a second discovery card under its name or
+                # MAC, and the user can confirm it during the request above.
+                # An ignored card must not block the one being confirmed.
+                # This card can be old, so never write its host to the entry.
+                if self._find_existing_entry(
+                    self._discovered_host,
+                    self._discovered_mac or self._discovered_device_name,
+                    self._discovered_device_name,
+                    include_ignore=False,
+                ):
+                    return self.async_abort(reason="already_configured")
+                device_name = (data or {}).get("device_name")
+                if device_name == self._discovered_device_name:
+                    return self.async_create_entry(
+                        title=self._discovered_device_title,
+                        data={
+                            CONF_HOST: self._discovered_host,
+                            CONF_SCAN_INTERVAL: user_input[CONF_SCAN_INTERVAL],
+                        },
+                    )
+                if device_name:
+                    # Another unit has this IP now.
+                    return self.async_abort(reason="cannot_connect")
+                # DHCP discovery does not repeat a closed card, so allow a retry.
+                errors["base"] = "cannot_connect"
 
         return self.async_show_form(
             step_id="discovery_confirm",
@@ -195,7 +224,10 @@ class RecuairConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                             host, mac_address, device_name
                         ):
                             return self.async_abort(reason="already_configured")
-                        await self.async_set_unique_id(unique_id)
+                        # An open discovery card must not block a manual setup.
+                        await self.async_set_unique_id(
+                            unique_id, raise_on_progress=False
+                        )
                         self._abort_if_unique_id_configured()
                         return self.async_create_entry(
                             title=_device_title(device_name),
