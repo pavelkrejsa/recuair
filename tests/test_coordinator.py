@@ -371,6 +371,16 @@ class TestRecuairCoordinatorAndEntities(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(HomeAssistantError):
             await select_entity.async_select_option("off")
 
+    async def test_write_timeout_is_reported_as_api_error(self) -> None:
+        def post(*_args, **_kwargs):
+            raise TimeoutError
+
+        api = recuair_api.RecuairApi(
+            "192.0.2.10", types.SimpleNamespace(post=post)
+        )
+        with self.assertRaisesRegex(recuair_api.RecuairApiError, "TimeoutError"):
+            await api.async_set_mode("auto")
+
     async def test_number_preserves_rgb_and_syncs_light(self) -> None:
         coordinator = recuair_coord.RecuairDataUpdateCoordinator(
             self.hass, self.entry, self.api
