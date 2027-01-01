@@ -75,9 +75,15 @@ class RecuairApi:
         try:
             async with self._session.get(
                 self._url,
+                # Any device can advertise itself as a unit, so never let it
+                # send this request to another host.
+                allow_redirects=False,
                 timeout=DEFAULT_TIMEOUT,
             ) as response:
-                response.raise_for_status()
+                if response.status != HTTPStatus.OK:
+                    raise RecuairApiError(
+                        f"Unknown response status {response.status} for read operation"
+                    )
                 html = await response.text()
                 soup = BeautifulSoup(html, "html.parser")
                 return self._parse_data(soup)

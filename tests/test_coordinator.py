@@ -1,4 +1,4 @@
-"""Unit tests for the Recuair shared coordinator and entity platforms."""
+"""Unit tests for the Recuair shared coordinator, discovery, and entity platforms."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -8,11 +8,11 @@ import importlib
 import sys
 import types
 import unittest
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock, patch
 
 
 def _install_stubs() -> None:
-    """Install lightweight Home Assistant, aiohttp, and bs4 stubs when absent."""
+    """Install lightweight Home Assistant, aiohttp, bs4, and voluptuous stubs when absent."""
     if "aiohttp" not in sys.modules:
         aiohttp_mod = types.ModuleType("aiohttp")
 
@@ -41,6 +41,28 @@ def _install_stubs() -> None:
         bs4_mod.BeautifulSoup = BeautifulSoup
         sys.modules["bs4"] = bs4_mod
 
+    if "voluptuous" not in sys.modules:
+        vol_mod = types.ModuleType("voluptuous")
+
+        class Schema:
+            def __init__(self, schema):
+                self.schema = schema
+
+        class Required:
+            def __init__(self, key, default=None):
+                self.key = key
+                self.default = default
+
+        class Optional:
+            def __init__(self, key, default=None):
+                self.key = key
+                self.default = default
+
+        vol_mod.Schema = Schema
+        vol_mod.Required = Required
+        vol_mod.Optional = Optional
+        sys.modules["voluptuous"] = vol_mod
+
     if "homeassistant" in sys.modules:
         return
 
@@ -53,6 +75,7 @@ def _install_stubs() -> None:
     _pkg("homeassistant")
     _pkg("homeassistant.components")
     _pkg("homeassistant.helpers")
+    _pkg("homeassistant.helpers.service_info")
     _pkg("homeassistant.util")
 
     const_mod = types.ModuleType("homeassistant.const")
@@ -65,16 +88,44 @@ def _install_stubs() -> None:
     class HomeAssistant:
         def __init__(self):
             self.data = {}
+            self.created_tasks = []
             self.config_entries = types.SimpleNamespace(
                 async_forward_entry_setups=AsyncMock(return_value=None),
                 async_unload_platforms=AsyncMock(return_value=True),
                 async_reload=AsyncMock(return_value=None),
+                async_entries=lambda domain=None: [],
+                async_update_entry=self._update_entry,
+                flow=types.SimpleNamespace(
+                    async_progress_by_handler=Mock(return_value=[]),
+                    async_abort=Mock(),
+                ),
             )
+
+        def _update_entry(self, entry, *, unique_id=None, data=None, options=None):
+            before = (entry.unique_id, entry.data, entry.options)
+            if unique_id is not None:
+                entry.unique_id = unique_id
+            if data is not None:
+                entry.data = data
+            if options is not None:
+                entry.options = options
+            if (entry.unique_id, entry.data, entry.options) != before:
+                for listener in entry.update_listeners:
+                    self.async_create_task(listener(self, entry))
+
+        def async_create_task(self, coro):
+            self.created_tasks.append(coro)
+            coro.close()
+            return coro
 
     core_mod.HomeAssistant = HomeAssistant
     sys.modules["homeassistant.core"] = core_mod
 
     ce_mod = types.ModuleType("homeassistant.config_entries")
+
+    class ConfigEntryState(Enum):
+        NOT_LOADED = "not_loaded"
+        LOADED = "loaded"
 
     class ConfigEntry:
         def __init__(
@@ -84,21 +135,102 @@ def _install_stubs() -> None:
             title="Bedroom",
             data=None,
             options=None,
+            state=ConfigEntryState.NOT_LOADED,
         ):
             self.entry_id = entry_id
             self.unique_id = unique_id
             self.title = title
             self.data = data or {}
             self.options = options or {}
+            self.state = state
+            self.source = "user"
             self._unloaders = []
+            self.update_listeners = []
 
         def async_on_unload(self, func):
             self._unloaders.append(func)
 
         def add_update_listener(self, listener):
-            return listener
+            self.update_listeners.append(listener)
+            return lambda: self.update_listeners.remove(listener)
+
+    class ConfigFlow:
+        def __init_subclass__(cls, domain=None, **kwargs):
+            super().__init_subclass__(**kwargs)
+            cls.domain = domain
+
+        def __init__(self):
+            self.hass = None
+            self.context = {}
+            self._unique_id = None
+            self._entries = []
+
+        def _async_current_entries(self, include_ignore=None):
+            return [
+                entry
+                for entry in self._entries
+                if include_ignore is not False or entry.source != "ignore"
+            ]
+
+        def _async_in_progress(self, match_context=None):
+            return self.hass.config_entries.flow.async_progress_by_handler(
+                self.domain, match_context=match_context
+            )
+
+        async def async_set_unique_id(self, unique_id, *, raise_on_progress=True):
+            if raise_on_progress and self._async_in_progress(
+                match_context={"unique_id": unique_id}
+            ):
+                raise RuntimeError("already_in_progress")
+            self._unique_id = unique_id
+            self.context["unique_id"] = unique_id
+
+        def _abort_if_unique_id_configured(self, updates=None):
+            return None
+
+        def async_abort(self, *, reason):
+            return {"type": "abort", "reason": reason}
+
+        def async_create_entry(self, *, title, data):
+            return {
+                "type": "create_entry",
+                "title": title,
+                "data": data,
+                "unique_id": self._unique_id,
+            }
+
+        def async_show_form(
+            self, *, step_id, data_schema, description_placeholders=None, errors=None
+        ):
+            return {
+                "type": "form",
+                "step_id": step_id,
+                "data_schema": data_schema,
+                "description_placeholders": description_placeholders or {},
+                "errors": errors or {},
+            }
+
+    class OptionsFlow:
+        def __init__(self):
+            self.hass = None
+            self.config_entry = None
+
+        def async_create_entry(self, *, title, data):
+            return {"type": "create_entry", "title": title, "data": data}
+
+        def async_show_form(self, *, step_id, data_schema, errors=None):
+            return {
+                "type": "form",
+                "step_id": step_id,
+                "data_schema": data_schema,
+                "errors": errors or {},
+            }
 
     ce_mod.ConfigEntry = ConfigEntry
+    ce_mod.ConfigEntryState = ConfigEntryState
+    ce_mod.ConfigFlow = ConfigFlow
+    ce_mod.ConfigFlowResult = dict
+    ce_mod.OptionsFlow = OptionsFlow
     sys.modules["homeassistant.config_entries"] = ce_mod
 
     exc_mod = types.ModuleType("homeassistant.exceptions")
@@ -111,7 +243,110 @@ def _install_stubs() -> None:
 
     aio_helper = types.ModuleType("homeassistant.helpers.aiohttp_client")
     aio_helper.async_get_clientsession = lambda hass: object()
+    aio_helper.async_create_clientsession = lambda hass: object()
     sys.modules["homeassistant.helpers.aiohttp_client"] = aio_helper
+
+    dhcp_mod = types.ModuleType("homeassistant.components.dhcp")
+    dhcp_mod.async_discovered_service_info = lambda hass: []
+    sys.modules["homeassistant.components.dhcp"] = dhcp_mod
+
+    dhcp_si_mod = types.ModuleType("homeassistant.helpers.service_info.dhcp")
+
+    @dataclass
+    class DhcpServiceInfo:
+        ip: str
+        hostname: str
+        macaddress: str
+
+    dhcp_si_mod.DhcpServiceInfo = DhcpServiceInfo
+    sys.modules["homeassistant.helpers.service_info.dhcp"] = dhcp_si_mod
+
+    zc_si_mod = types.ModuleType("homeassistant.helpers.service_info.zeroconf")
+
+    @dataclass
+    class ZeroconfServiceInfo:
+        host: str
+        hostname: str = ""
+        name: str = ""
+
+    zc_si_mod.ZeroconfServiceInfo = ZeroconfServiceInfo
+    sys.modules["homeassistant.helpers.service_info.zeroconf"] = zc_si_mod
+
+    dr_mod = types.ModuleType("homeassistant.helpers.device_registry")
+    dr_mod.CONNECTION_NETWORK_MAC = "mac"
+
+    def format_mac(mac: str) -> str:
+        clean = mac.replace(":", "").replace("-", "").lower()
+        if len(clean) == 12:
+            return ":".join(clean[i : i + 2] for i in range(0, 12, 2))
+        return mac.lower()
+
+    class DeviceEntry:
+        def __init__(self, id, identifiers=None, connections=None):
+            self.id = id
+            self.identifiers = set(identifiers or ())
+            self.connections = set(connections or ())
+
+    class DeviceRegistry:
+        def __init__(self, devices=None):
+            self.devices = list(devices or ())
+
+        def async_get_device(self, *, identifiers=None, connections=None):
+            for device in self.devices:
+                if identifiers and device.identifiers & identifiers:
+                    return device
+                if connections and device.connections & connections:
+                    return device
+            return None
+
+        def async_update_device(self, device_id, *, new_identifiers=None, new_connections=None):
+            for device in self.devices:
+                if device.id == device_id:
+                    if new_identifiers is not None:
+                        device.identifiers = set(new_identifiers)
+                    if new_connections is not None:
+                        device.connections = set(new_connections)
+                    return device
+            return None
+
+    dr_mod.DeviceEntry = DeviceEntry
+    dr_mod.DeviceRegistry = DeviceRegistry
+    dr_mod.format_mac = format_mac
+    dr_mod.async_get = lambda hass: DeviceRegistry()
+    sys.modules["homeassistant.helpers.device_registry"] = dr_mod
+
+    er_mod = types.ModuleType("homeassistant.helpers.entity_registry")
+
+    class RegistryEntry:
+        def __init__(self, entity_id, unique_id, platform="recuair", domain="sensor"):
+            self.entity_id = entity_id
+            self.unique_id = unique_id
+            self.platform = platform
+            self.domain = domain
+
+    class EntityRegistry:
+        def __init__(self, entries=None):
+            self.entries = list(entries or ())
+            self.removed = []
+
+        def async_remove(self, entity_id):
+            self.removed.append(entity_id)
+            self.entries = [e for e in self.entries if e.entity_id != entity_id]
+
+        def async_update_entity(self, entity_id, *, new_unique_id=None):
+            for entry in self.entries:
+                if entry.entity_id == entity_id and new_unique_id is not None:
+                    entry.unique_id = new_unique_id
+                    return entry
+            return None
+
+    er_mod.RegistryEntry = RegistryEntry
+    er_mod.EntityRegistry = EntityRegistry
+    er_mod.async_get = lambda hass: EntityRegistry()
+    er_mod.async_entries_for_config_entry = lambda registry, entry_id: list(
+        registry.entries
+    )
+    sys.modules["homeassistant.helpers.entity_registry"] = er_mod
 
     entity_mod = types.ModuleType("homeassistant.helpers.entity")
 
@@ -244,19 +479,26 @@ def _install_stubs() -> None:
 
 _install_stubs()
 
-from homeassistant.config_entries import ConfigEntry  # noqa: E402
+from homeassistant.components import dhcp  # noqa: E402
+from homeassistant.config_entries import ConfigEntry, ConfigEntryState  # noqa: E402
 from homeassistant.const import CONF_HOST, CONF_SCAN_INTERVAL  # noqa: E402
 from homeassistant.core import HomeAssistant  # noqa: E402
 from homeassistant.exceptions import HomeAssistantError  # noqa: E402
+from homeassistant.helpers import device_registry as dr  # noqa: E402
+from homeassistant.helpers import entity_registry as er  # noqa: E402
+from homeassistant.helpers.service_info.dhcp import DhcpServiceInfo  # noqa: E402
+from homeassistant.helpers.service_info.zeroconf import ZeroconfServiceInfo  # noqa: E402
 from homeassistant.helpers.update_coordinator import UpdateFailed  # noqa: E402
 
-recuair_init = importlib.import_module("recuair")
-recuair_api = importlib.import_module("recuair.api")
-recuair_coord = importlib.import_module("recuair.coordinator")
-recuair_light = importlib.import_module("recuair.light")
-recuair_number = importlib.import_module("recuair.number")
-recuair_select = importlib.import_module("recuair.select")
-recuair_sensor = importlib.import_module("recuair.sensor")
+recuair_init = importlib.import_module("custom_components.recuair")
+recuair_api = importlib.import_module("custom_components.recuair.api")
+recuair_config_flow = importlib.import_module("custom_components.recuair.config_flow")
+recuair_coord = importlib.import_module("custom_components.recuair.coordinator")
+recuair_identity = importlib.import_module("custom_components.recuair.identity")
+recuair_light = importlib.import_module("custom_components.recuair.light")
+recuair_number = importlib.import_module("custom_components.recuair.number")
+recuair_select = importlib.import_module("custom_components.recuair.select")
+recuair_sensor = importlib.import_module("custom_components.recuair.sensor")
 
 
 def _sample_payload() -> dict:
@@ -381,6 +623,19 @@ class TestRecuairCoordinatorAndEntities(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(recuair_api.RecuairApiError, "TimeoutError"):
             await api.async_set_mode("auto")
 
+    async def test_read_does_not_follow_or_parse_a_redirect(self) -> None:
+        response = AsyncMock(status=302)
+        session = Mock()
+        session.get.return_value.__aenter__ = AsyncMock(return_value=response)
+        session.get.return_value.__aexit__ = AsyncMock(return_value=False)
+
+        with self.assertLogs(recuair_api._LOGGER, "ERROR"):
+            data = await recuair_api.RecuairApi("192.0.2.10", session).get_data()
+
+        self.assertIsNone(data)
+        self.assertIs(session.get.call_args.kwargs["allow_redirects"], False)
+        response.text.assert_not_called()
+
     async def test_number_preserves_rgb_and_syncs_light(self) -> None:
         coordinator = recuair_coord.RecuairDataUpdateCoordinator(
             self.hass, self.entry, self.api
@@ -428,6 +683,479 @@ class TestRecuairCoordinatorAndEntities(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(recuair_select._normalize_mode("Speed 3"), "3")
         self.assertEqual(recuair_select._normalize_mode("Holiday mode"), "holiday")
         self.assertIsNone(recuair_select._normalize_mode("unknown"))
+
+
+class TestRecuairDiscoveryAndIdentity(unittest.IsolatedAsyncioTestCase):
+    """Verify best-effort DHCP MAC discovery, fallback, and sensor migration."""
+
+    def setUp(self) -> None:
+        self.hass = HomeAssistant()
+
+    async def test_user_setup_falls_back_to_device_name_when_dhcp_mac_unavailable(
+        self,
+    ) -> None:
+        flow = recuair_config_flow.RecuairConfigFlow()
+        flow.hass = self.hass
+        with (
+            patch.object(
+                recuair_config_flow.RecuairApi,
+                "get_data",
+                AsyncMock(return_value=_sample_payload()),
+            ),
+            patch.object(
+                recuair_config_flow,
+                "async_get_mac_for_host",
+                AsyncMock(return_value=None),
+            ),
+        ):
+            result = await flow.async_step_user(
+                {CONF_HOST: "recuair-bedroom.home.arpa", CONF_SCAN_INTERVAL: 60}
+            )
+
+        self.assertEqual(result["type"], "create_entry")
+        self.assertEqual(result["unique_id"], "Bedroom")
+        self.assertEqual(result["title"], "Bedroom DC40")
+        self.assertEqual(result["data"][CONF_HOST], "recuair-bedroom.home.arpa")
+
+    async def test_user_setup_uses_mac_when_dhcp_discovers_it(self) -> None:
+        flow = recuair_config_flow.RecuairConfigFlow()
+        flow.hass = self.hass
+        with (
+            patch.object(
+                recuair_config_flow.RecuairApi,
+                "get_data",
+                AsyncMock(return_value=_sample_payload()),
+            ),
+            patch.object(
+                recuair_config_flow,
+                "async_get_mac_for_host",
+                AsyncMock(return_value="aa:bb:cc:dd:ee:ff"),
+            ),
+        ):
+            result = await flow.async_step_user(
+                {CONF_HOST: "192.0.2.50", CONF_SCAN_INTERVAL: 60}
+            )
+
+        self.assertEqual(result["type"], "create_entry")
+        self.assertEqual(result["unique_id"], "aa:bb:cc:dd:ee:ff")
+
+    async def test_zeroconf_falls_back_to_device_name_without_dhcp_mac(self) -> None:
+        flow = recuair_config_flow.RecuairConfigFlow()
+        flow.hass = self.hass
+        with (
+            patch.object(
+                recuair_config_flow.RecuairApi,
+                "get_data",
+                AsyncMock(return_value=_sample_payload()),
+            ),
+            patch.object(
+                recuair_config_flow,
+                "async_get_mac_for_host",
+                AsyncMock(return_value=None),
+            ),
+        ):
+            result = await flow.async_step_zeroconf(
+                ZeroconfServiceInfo(host="198.51.100.20", name="dc40._http._tcp.local.")
+            )
+
+        self.assertEqual(result["type"], "form")
+        self.assertEqual(result["step_id"], "discovery_confirm")
+        self.assertEqual(flow._unique_id, "Bedroom")
+
+    async def test_none_unique_id_does_not_raise_in_config_flow_or_identity(
+        self,
+    ) -> None:
+        legacy_entry = ConfigEntry(
+            entry_id="entry_legacy",
+            unique_id=None,
+            title="Legacy",
+            data={CONF_HOST: "198.51.100.99", CONF_SCAN_INTERVAL: 60},
+        )
+        self.assertEqual(recuair_identity.mac_connection(legacy_entry), set())
+        self.assertEqual(
+            recuair_identity.sensor_unique_id(legacy_entry, "co2"),
+            "{('recuair', None)}_co2",
+        )
+
+        flow = recuair_config_flow.RecuairConfigFlow()
+        flow.hass = self.hass
+        flow._entries = [legacy_entry]
+        with (
+            patch.object(
+                recuair_config_flow.RecuairApi,
+                "get_data",
+                AsyncMock(return_value=_sample_payload()),
+            ),
+            patch.object(
+                recuair_config_flow,
+                "async_get_mac_for_host",
+                AsyncMock(return_value=None),
+            ),
+        ):
+            result = await flow.async_step_user(
+                {CONF_HOST: "198.51.100.100", CONF_SCAN_INTERVAL: 60}
+            )
+        self.assertEqual(result["type"], "create_entry")
+
+    async def test_dhcp_migrates_legacy_entry_and_device_using_fallback_lookup(
+        self,
+    ) -> None:
+        existing_entry = ConfigEntry(
+            entry_id="entry_bedroom",
+            unique_id="Bedroom",
+            title="Bedroom",
+            data={CONF_HOST: "192.0.2.10", CONF_SCAN_INTERVAL: 60},
+            state=ConfigEntryState.LOADED,
+        )
+        device = dr.DeviceEntry(
+            id="dev_1",
+            identifiers={("recuair", "Bedroom")},
+            connections=set(),
+        )
+        registry = dr.DeviceRegistry([device])
+        existing_entry.add_update_listener(recuair_init.update_listener)
+        self.hass.config_entries.async_entries = lambda domain=None: [existing_entry]
+
+        flow = recuair_config_flow.RecuairConfigFlow()
+        flow.hass = self.hass
+        flow._entries = [existing_entry]
+        with (
+            patch.object(
+                recuair_config_flow.RecuairApi,
+                "get_data",
+                AsyncMock(return_value=_sample_payload()),
+            ),
+            patch.object(dr, "async_get", return_value=registry),
+        ):
+            result = await flow.async_step_dhcp(
+                DhcpServiceInfo(
+                    ip="192.0.2.55",
+                    hostname="dc40-bedroom",
+                    macaddress="AA:BB:CC:DD:EE:FF",
+                )
+            )
+
+        self.assertEqual(result["type"], "abort")
+        self.assertEqual(result["reason"], "already_configured")
+        self.assertEqual(existing_entry.unique_id, "aa:bb:cc:dd:ee:ff")
+        self.assertEqual(existing_entry.data[CONF_HOST], "192.0.2.55")
+        self.assertEqual(device.identifiers, {("recuair", "aa:bb:cc:dd:ee:ff")})
+        self.assertEqual(
+            device.connections, {(dr.CONNECTION_NETWORK_MAC, "aa:bb:cc:dd:ee:ff")}
+        )
+        self.assertEqual(len(self.hass.created_tasks), 1)
+
+    async def test_migrate_sensor_entity_ids_keeps_entity_and_removes_duplicates(
+        self,
+    ) -> None:
+        entry = ConfigEntry(
+            entry_id="entry_bedroom",
+            unique_id="aa:bb:cc:dd:ee:ff",
+            title="Bedroom",
+            data={CONF_HOST: "192.0.2.55", CONF_SCAN_INTERVAL: 60},
+        )
+        legacy_co2 = er.RegistryEntry("sensor.bedroom_co2", "{('recuair', 'Bedroom')}_co2")
+        dup_co2 = er.RegistryEntry("sensor.bedroom_co2_2", "aa:bb:cc:dd:ee:ff_co2")
+        legacy_hum = er.RegistryEntry(
+            "sensor.bedroom_humidity", "{('recuair', 'Bedroom')}_humidity"
+        )
+        registry = er.EntityRegistry([legacy_co2, dup_co2, legacy_hum])
+
+        with patch.object(er, "async_get", return_value=registry):
+            recuair_identity.migrate_sensor_entity_ids(
+                self.hass, entry, "aa:bb:cc:dd:ee:ff"
+            )
+
+        by_entity_id = {e.entity_id: e.unique_id for e in registry.entries}
+        self.assertEqual(
+            by_entity_id,
+            {
+                "sensor.bedroom_co2": "aa:bb:cc:dd:ee:ff_co2",
+                "sensor.bedroom_humidity": "aa:bb:cc:dd:ee:ff_humidity",
+            },
+        )
+        self.assertEqual(registry.removed, ["sensor.bedroom_co2_2"])
+        self.assertEqual(
+            recuair_identity.sensor_unique_id(entry, "co2"),
+            "aa:bb:cc:dd:ee:ff_co2",
+        )
+
+    async def test_dhcp_already_configured_mac_updates_host_without_http_fetch(
+        self,
+    ) -> None:
+        existing_entry = ConfigEntry(
+            entry_id="entry_bedroom",
+            unique_id="aa:bb:cc:dd:ee:ff",
+            title="Bedroom DC40",
+            data={CONF_HOST: "192.0.2.10", CONF_SCAN_INTERVAL: 60},
+            state=ConfigEntryState.LOADED,
+        )
+        existing_entry.add_update_listener(recuair_init.update_listener)
+        self.hass.config_entries.async_entries = lambda domain=None: [existing_entry]
+        self.hass.config_entries.flow.async_progress_by_handler.return_value = [
+            {"flow_id": "adding_this_entry"}
+        ]
+
+        flow = recuair_config_flow.RecuairConfigFlow()
+        flow.hass = self.hass
+        flow._entries = [existing_entry]
+        get_data_mock = AsyncMock(return_value=_sample_payload())
+        with patch.object(recuair_config_flow.RecuairApi, "get_data", get_data_mock):
+            result = await flow.async_step_dhcp(
+                DhcpServiceInfo(
+                    ip="192.0.2.77",
+                    hostname="dc40-bedroom",
+                    macaddress="AA:BB:CC:DD:EE:FF",
+                )
+            )
+
+        self.assertEqual(result["type"], "abort")
+        self.assertEqual(result["reason"], "already_configured")
+        get_data_mock.assert_not_awaited()
+        self.assertEqual(existing_entry.data[CONF_HOST], "192.0.2.77")
+        self.assertEqual(len(self.hass.created_tasks), 1)
+        # The flow that is adding this entry can still be in progress.
+        self.hass.config_entries.flow.async_abort.assert_not_called()
+
+    async def test_host_is_updated_when_another_device_owns_the_mac(self) -> None:
+        entry = ConfigEntry(
+            unique_id="Bedroom",
+            data={CONF_HOST: "192.0.2.10", CONF_SCAN_INTERVAL: 60},
+        )
+        router_connection = (dr.CONNECTION_NETWORK_MAC, "aa:bb:cc:dd:ee:ff")
+        registry = dr.DeviceRegistry(
+            [
+                dr.DeviceEntry("dev_1", {("recuair", "Bedroom")}),
+                dr.DeviceEntry("dev_2", {("router", "client")}, {router_connection}),
+            ]
+        )
+        with patch.object(dr, "async_get", return_value=registry):
+            await self._discover_over_dhcp(
+                [entry], "Bedroom", "192.0.2.55", "aa:bb:cc:dd:ee:ff"
+            )
+        self.assertEqual(entry.unique_id, "Bedroom")
+        self.assertEqual(entry.data[CONF_HOST], "192.0.2.55")
+
+    async def test_host_is_updated_when_the_mac_card_was_ignored(self) -> None:
+        mac_address = "aa:bb:cc:dd:ee:ff"
+        ignored = ConfigEntry(entry_id="entry_ignored", unique_id=mac_address)
+        ignored.source = "ignore"
+        entry = ConfigEntry(
+            unique_id="Bedroom",
+            data={CONF_HOST: "192.0.2.10", CONF_SCAN_INTERVAL: 60},
+        )
+        _, result = await self._discover_over_dhcp(
+            [ignored, entry], "Bedroom", "192.0.2.55", mac_address
+        )
+        self.assertEqual(result["type"], "abort")
+        self.assertEqual(entry.data[CONF_HOST], "192.0.2.55")
+        self.assertEqual(ignored.unique_id, mac_address)
+
+    async def _discover_over_dhcp(self, entries, device_name, host, mac_address):
+        """Run DHCP discovery of one unit against the given entries."""
+        self.hass.config_entries.async_entries = lambda domain=None: entries
+        flow = recuair_config_flow.RecuairConfigFlow()
+        flow.hass = self.hass
+        flow._entries = entries
+        payload = {**_sample_payload(), "device_name": device_name}
+        with patch.object(
+            recuair_config_flow.RecuairApi, "get_data", AsyncMock(return_value=payload)
+        ):
+            result = await flow.async_step_dhcp(
+                DhcpServiceInfo(ip=host, hostname="dc40", macaddress=mac_address)
+            )
+        return flow, result
+
+    async def test_new_unit_on_stale_host_does_not_take_over_entry(self) -> None:
+        cases = (
+            ("aa:bb:cc:dd:ee:ff", {}, "form"),
+            ("aa:bb:cc:dd:ee:ff", {CONF_HOST: "192.0.2.20"}, "form"),
+            ("Bedroom", {}, "abort"),
+        )
+        for unique_id, options, expected_type in cases:
+            entry = ConfigEntry(
+                unique_id=unique_id,
+                data={CONF_HOST: "192.0.2.10", CONF_SCAN_INTERVAL: 60},
+                options=dict(options),
+            )
+            with self.subTest(unique_id=unique_id, options=options):
+                _, result = await self._discover_over_dhcp(
+                    [entry], "Living", "192.0.2.10", "11:22:33:44:55:66"
+                )
+                self.assertEqual(result["type"], expected_type)
+                self.assertEqual(entry.unique_id, unique_id)
+                self.assertEqual(entry.data[CONF_HOST], "192.0.2.10")
+                self.assertEqual(entry.options, options)
+
+    async def test_name_match_wins_over_stale_host_of_another_entry(self) -> None:
+        stale = ConfigEntry(
+            entry_id="entry_stale",
+            unique_id="Bedroom",
+            data={CONF_HOST: "192.0.2.10", CONF_SCAN_INTERVAL: 60},
+        )
+        moved = ConfigEntry(
+            entry_id="entry_moved",
+            unique_id="Living",
+            data={CONF_HOST: "192.0.2.11", CONF_SCAN_INTERVAL: 60},
+        )
+        await self._discover_over_dhcp(
+            [stale, moved], "Living", "192.0.2.10", "11:22:33:44:55:66"
+        )
+        self.assertEqual(stale.unique_id, "Bedroom")
+        self.assertEqual(moved.unique_id, "11:22:33:44:55:66")
+        self.assertEqual(moved.data[CONF_HOST], "192.0.2.10")
+
+    async def test_leftover_discovery_card_does_not_break_the_configured_unit(
+        self,
+    ) -> None:
+        mac_address = "aa:bb:cc:dd:ee:ff"
+        for source, unique_id, answer, expected_type, expected_reason in (
+            ("zeroconf", "Bedroom", "Bedroom", "abort", "already_configured"),
+            ("zeroconf", mac_address, None, "abort", "already_configured"),
+            ("ignore", "Bedroom", "Bedroom", "create_entry", None),
+            ("ignore", "Bedroom", "Living", "abort", "cannot_connect"),
+            ("ignore", "Bedroom", None, "form", None),
+        ):
+            with self.subTest(source=source, unique_id=unique_id, answer=answer):
+                flow, result = await self._discover_over_dhcp(
+                    [], "Bedroom", "192.0.2.10", mac_address
+                )
+                self.assertEqual(result["type"], "form")
+
+                # The other card of the unit is handled during the request.
+                entry = ConfigEntry(
+                    unique_id=unique_id, data={CONF_HOST: "192.0.2.55"}
+                )
+                entry.source = source
+
+                async def get_data(_api, flow=flow, entry=entry, name=answer):
+                    flow._entries = [entry]
+                    return {**_sample_payload(), "device_name": name} if name else None
+
+                with patch.object(
+                    recuair_config_flow.RecuairApi, "get_data", get_data
+                ):
+                    result = await flow.async_step_discovery_confirm(
+                        {CONF_SCAN_INTERVAL: 60}
+                    )
+                self.assertEqual(result["type"], expected_type)
+                self.assertEqual(result.get("reason"), expected_reason)
+                self.assertEqual(entry.unique_id, unique_id)
+                self.assertEqual(entry.data[CONF_HOST], "192.0.2.55")
+
+    async def test_moved_unit_replaces_only_its_card_with_the_old_host(self) -> None:
+        bedroom_mac = "aa:bb:cc:dd:ee:ff"
+        cards = {}
+        flows = self.hass.config_entries.flow
+        flows.async_progress_by_handler.side_effect = lambda _handler, match_context: [
+            {"flow_id": flow_id, "context": context}
+            for flow_id, context in cards.items()
+            if match_context.items() <= context.items()
+        ]
+        flows.async_abort.side_effect = cards.pop
+        for flow_id, name, host, mac_address in (
+            ("bedroom", "Bedroom", "192.0.2.10", bedroom_mac),
+            ("living", "Living", "192.0.2.20", "11:22:33:44:55:66"),
+        ):
+            flow, _ = await self._discover_over_dhcp([], name, host, mac_address)
+            cards[flow_id] = flow.context
+
+        with self.assertRaisesRegex(RuntimeError, "already_in_progress"):
+            await self._discover_over_dhcp([], "Bedroom", "192.0.2.10", bedroom_mac)
+        self.assertEqual(set(cards), {"bedroom", "living"})
+
+        _, result = await self._discover_over_dhcp(
+            [], "Bedroom", "192.0.2.55", bedroom_mac
+        )
+        self.assertEqual(result["type"], "form")
+        self.assertEqual(set(cards), {"living"})
+
+    async def test_mac_lookup_ignores_host_with_several_dhcp_records(self) -> None:
+        unit = DhcpServiceInfo("192.0.2.23", "dc40", "aabbccddeeff")
+        phone = DhcpServiceInfo("192.0.2.23", "phone", "112233445566")
+        other = DhcpServiceInfo("192.0.2.40", "tablet", "223344556677")
+        for records, expected in (
+            ([other, unit, unit], "aa:bb:cc:dd:ee:ff"),
+            ([phone, unit], None),
+        ):
+            with (
+                self.subTest(expected=expected),
+                patch.object(
+                    dhcp, "async_discovered_service_info", return_value=records
+                ),
+            ):
+                self.assertEqual(
+                    await recuair_identity.async_get_mac_for_host(
+                        self.hass, "192.0.2.23"
+                    ),
+                    expected,
+                )
+
+    async def test_mac_lookup_without_dhcp_integration_returns_none(self) -> None:
+        with patch.object(
+            dhcp, "async_discovered_service_info", side_effect=KeyError("dhcp")
+        ):
+            self.assertIsNone(
+                await recuair_identity.async_get_mac_for_host(self.hass, "192.0.2.23")
+            )
+
+    async def test_setup_ignores_mac_of_another_device_on_stale_host(self) -> None:
+        for unique_id in ("aa:bb:cc:dd:ee:ff", "Bedroom"):
+            entry = ConfigEntry(
+                unique_id=unique_id,
+                data={CONF_HOST: "192.0.2.10", CONF_SCAN_INTERVAL: 60},
+            )
+            with (
+                self.subTest(unique_id=unique_id),
+                patch.object(
+                    recuair_init.RecuairApi, "get_data", AsyncMock(return_value=None)
+                ),
+                patch.object(
+                    recuair_init,
+                    "async_get_mac_for_host",
+                    AsyncMock(return_value="11:22:33:44:55:66"),
+                ),
+            ):
+                with self.assertRaises(UpdateFailed):
+                    await recuair_init.async_setup_entry(self.hass, entry)
+                self.assertEqual(entry.unique_id, unique_id)
+
+    async def test_setup_moves_named_entry_to_mac_after_unit_answers(self) -> None:
+        entry = ConfigEntry(
+            unique_id="Bedroom",
+            data={CONF_HOST: "192.0.2.10", CONF_SCAN_INTERVAL: 60},
+        )
+        entities = er.EntityRegistry(
+            [er.RegistryEntry("sensor.bedroom_co2", "{('recuair', 'Bedroom')}_co2")]
+        )
+        with (
+            patch.object(
+                recuair_init.RecuairApi,
+                "get_data",
+                AsyncMock(return_value=_sample_payload()),
+            ),
+            patch.object(
+                recuair_init,
+                "async_get_mac_for_host",
+                AsyncMock(return_value="aa:bb:cc:dd:ee:ff"),
+            ),
+            patch.object(er, "async_get", return_value=entities),
+        ):
+            flows = self.hass.config_entries.flow
+            flows.async_progress_by_handler.return_value = [{"flow_id": "mac_card"}]
+            self.assertTrue(await recuair_init.async_setup_entry(self.hass, entry))
+
+        # Ignoring an open card with the new ID would delete this entry.
+        flows.async_progress_by_handler.assert_called_once_with(
+            "recuair", match_context={"unique_id": "aa:bb:cc:dd:ee:ff"}
+        )
+        flows.async_abort.assert_called_once_with("mac_card")
+        self.assertEqual(entry.unique_id, "aa:bb:cc:dd:ee:ff")
+        self.assertEqual(entities.entries[0].unique_id, "aa:bb:cc:dd:ee:ff_co2")
+        coordinator = self.hass.data["recuair"][entry.entry_id]
+        self.assertEqual(
+            coordinator.device_info["identifiers"], {("recuair", "aa:bb:cc:dd:ee:ff")}
+        )
 
 
 if __name__ == "__main__":

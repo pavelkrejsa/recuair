@@ -13,6 +13,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN
 from .coordinator import RecuairDataUpdateCoordinator
+from .identity import sensor_unique_id
 
 SENSOR_TYPES: tuple[SensorEntityDescription, ...] = (
     SensorEntityDescription(
@@ -84,7 +85,6 @@ async def async_setup_entry(
     entities = [
         RecuairSensor(coordinator, description)
         for description in SENSOR_TYPES
-        if coordinator.data and description.key in coordinator.data
     ]
     async_add_entities(entities)
 
@@ -101,7 +101,7 @@ class RecuairSensor(CoordinatorEntity[RecuairDataUpdateCoordinator], SensorEntit
         super().__init__(coordinator)
         self.entity_description = description
         self._attr_device_info = coordinator.device_info
-        self._attr_unique_id = f"{coordinator.device_info['identifiers']}_{description.key}"
+        self._attr_unique_id = sensor_unique_id(coordinator.entry, description.key)
 
     @property
     def native_value(self):
