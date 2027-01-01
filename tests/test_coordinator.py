@@ -623,6 +623,19 @@ class TestRecuairCoordinatorAndEntities(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(recuair_api.RecuairApiError, "TimeoutError"):
             await api.async_set_mode("auto")
 
+    async def test_read_does_not_follow_or_parse_a_redirect(self) -> None:
+        response = AsyncMock(status=302)
+        session = Mock()
+        session.get.return_value.__aenter__ = AsyncMock(return_value=response)
+        session.get.return_value.__aexit__ = AsyncMock(return_value=False)
+
+        with self.assertLogs(recuair_api._LOGGER, "ERROR"):
+            data = await recuair_api.RecuairApi("192.0.2.10", session).get_data()
+
+        self.assertIsNone(data)
+        self.assertIs(session.get.call_args.kwargs["allow_redirects"], False)
+        response.text.assert_not_called()
+
     async def test_number_preserves_rgb_and_syncs_light(self) -> None:
         coordinator = recuair_coord.RecuairDataUpdateCoordinator(
             self.hass, self.entry, self.api
