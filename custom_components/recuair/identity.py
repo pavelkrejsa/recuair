@@ -47,9 +47,14 @@ async def async_get_mac_for_host(hass: HomeAssistant, host: str) -> str | None:
     discovered = getattr(dhcp, "async_discovered_service_info", None)
     if discovered is None:
         return None
+    try:
+        service_infos = discovered(hass)
+    except KeyError:
+        # The DHCP integration is not set up, so Home Assistant has no records.
+        return None
     mac_addresses = {
         mac_address
-        for service_info in discovered(hass)
+        for service_info in service_infos
         if _normalize_host(service_info.ip) == normalized_host
         and _MAC_PATTERN.fullmatch(mac_address := format_mac(service_info.macaddress))
     }

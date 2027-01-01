@@ -1,9 +1,9 @@
 {
   "domain": "recuair",
   "name": "Recuair",
+  "after_dependencies": ["dhcp"],
   "codeowners": ["@pavelkrejsa"],
   "config_flow": true,
-  "dependencies": ["dhcp"],
   "dhcp": [
     {
       "hostname": "dc40*"

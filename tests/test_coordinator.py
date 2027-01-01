@@ -1091,6 +1091,14 @@ class TestRecuairDiscoveryAndIdentity(unittest.IsolatedAsyncioTestCase):
                     expected,
                 )
 
+    async def test_mac_lookup_without_dhcp_integration_returns_none(self) -> None:
+        with patch.object(
+            dhcp, "async_discovered_service_info", side_effect=KeyError("dhcp")
+        ):
+            self.assertIsNone(
+                await recuair_identity.async_get_mac_for_host(self.hass, "192.0.2.23")
+            )
+
     async def test_setup_ignores_mac_of_another_device_on_stale_host(self) -> None:
         for unique_id in ("aa:bb:cc:dd:ee:ff", "Bedroom"):
             entry = ConfigEntry(
