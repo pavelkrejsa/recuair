@@ -111,7 +111,7 @@ class RecuairConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
         self._async_close_cards_with_old_host(unique_id, host)
         await self.async_set_unique_id(unique_id)
-        self._abort_if_unique_id_configured(updates={CONF_HOST: host})
+        self._abort_if_unique_id_configured()
         device_title = _device_title(device_name)
         self.context["title_placeholders"] = {"name": device_title, "host": host}
         self._discovered_host = host
